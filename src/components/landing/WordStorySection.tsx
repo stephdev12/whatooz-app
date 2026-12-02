@@ -90,7 +90,7 @@ export function WordStorySection() {
             <div className="absolute -inset-4 bg-[#fe5105]/20 rounded-full blur-xl group-hover:bg-[#fe5105]/35 transition-all duration-500" />
             <div className="relative w-14 h-14 rounded-2xl overflow-hidden border border-white/15 shadow-[0_10px_30px_rgba(0,0,0,0.8)] bg-zinc-950 p-1">
               <img
-                src="/images/whatooz_emblem.jpg"
+                src="/images/whatooz_emblem.webp"
                 alt="Whatooz Prism Mark"
                 className="w-full h-full object-cover rounded-xl"
               />

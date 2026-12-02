@@ -35,7 +35,7 @@ export function LandingNavbar({ isAuthenticated, onOpenApp }: LandingNavbarProps
         <Link href="/" className="flex items-center select-none group" aria-label="Accueil">
           <div className="relative w-8 h-8 rounded-lg overflow-hidden border border-white/15 bg-black/60 p-0.5">
             <img
-              src="/images/whatooz_emblem.jpg"
+              src="/images/whatooz_emblem.webp"
               alt="Logo"
               className="w-full h-full object-cover rounded-md group-hover:scale-105 transition-transform"
             />

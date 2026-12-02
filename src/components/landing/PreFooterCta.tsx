@@ -27,7 +27,7 @@ export function PreFooterCta({ onStartTrial, onBookDemo }: PreFooterCtaProps) {
           <div className="absolute -inset-4 bg-[#fe5105]/25 rounded-full blur-2xl group-hover:bg-[#fe5105]/40 transition-all duration-500" />
           <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden border border-white/20 shadow-[0_15px_40px_rgba(0,0,0,0.9)] bg-zinc-950 p-1.5">
             <img
-              src="/images/whatooz_emblem.jpg"
+              src="/images/whatooz_emblem.webp"
               alt="Whatooz Emblem"
               className="w-full h-full object-cover rounded-xl"
             />

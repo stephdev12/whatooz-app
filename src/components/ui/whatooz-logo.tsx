@@ -41,7 +41,7 @@ export function WhatoozLogo({
         {/* Light background version: dark mark */}
         {(isLightOnly || variant === 'auto') && (
           <img
-            src="/logo_white.png"
+            src="/logo_white.webp"
             alt="Whatooz"
             className={cn(
               'h-full w-auto max-w-none object-contain pointer-events-none transform scale-[2.5]',
@@ -52,7 +52,7 @@ export function WhatoozLogo({
         {/* Dark background version: white mark */}
         {(isDarkOnly || variant === 'auto') && (
           <img
-            src="/logo_noir.png"
+            src="/logo_noir.webp"
             alt="Whatooz"
             className={cn(
               'h-full w-auto max-w-none object-contain pointer-events-none transform scale-[2.5]',

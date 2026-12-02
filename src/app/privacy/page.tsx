@@ -20,7 +20,7 @@ export default function PrivacyPolicyPage() {
           </Link>
           <div className="flex items-center">
             <div className="w-8 h-8 rounded-lg overflow-hidden border border-border/40 shadow-xs">
-              <img src="/images/whatooz_emblem.jpg" alt="Logo" className="w-full h-full object-cover" />
+              <img src="/images/whatooz_emblem.webp" alt="Logo" className="w-full h-full object-cover" />
             </div>
           </div>
         </div>

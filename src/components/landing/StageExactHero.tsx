@@ -109,7 +109,7 @@ export function StageExactHero({ onStartTrial }: StageExactHeroProps) {
       >
         <div className="hero-dashboard-screen">
           <img
-            src="/images/dashboard-preview.png"
+            src="/images/dashboard-preview.webp"
             alt="Tableau de bord Whatooz"
             width={1024}
             height={455}

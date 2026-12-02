@@ -70,7 +70,7 @@ export function StageHero({ onStartTrial, onBookDemo }: StageHeroProps) {
           className="absolute inset-0 bg-cover bg-bottom opacity-40 mix-blend-luminosity"
         >
           <img
-            src="/images/stage_hero_dunes.jpg"
+            src="/images/stage_hero_dunes.webp"
             alt="Dunes background"
             className="w-full h-full object-cover object-bottom"
           />
