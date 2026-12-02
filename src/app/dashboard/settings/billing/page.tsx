@@ -38,6 +38,15 @@ export default function BillingPage() {
       setLoading(true)
       const supabase = createClient()
 
+      // Back from SasPay checkout: confirm the payment server-side right away
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('status') === 'success') {
+        await fetch('/api/billing/reconcile', {
+          method: 'POST',
+          headers: { 'x-organization-id': activeOrganization!.id },
+        }).catch(() => {})
+        window.history.replaceState(null, '', window.location.pathname)
+      }
+
       // Load organization subscription with plan relation
       const { data: subData } = await supabase
         .from('subscriptions')
