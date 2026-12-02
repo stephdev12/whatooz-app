@@ -124,6 +124,8 @@ export async function POST(request: NextRequest) {
       logs: result.logs,
       steps: result.steps,
       variables: result.variables,
+      // Test runs are not persisted: paused branches are only reported
+      pauses: (result.pauses ?? []).map((p) => ({ nodeId: p.nodeId, kind: p.kind, resumeAt: p.resumeAt })),
     })
   } catch (error: any) {
     console.error('[Automation Test API] Error:', error)

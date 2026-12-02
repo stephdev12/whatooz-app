@@ -44,6 +44,11 @@ import { TriggerNode } from './nodes/trigger-node'
 import { ActionNode } from './nodes/action-node'
 import { ConditionNode } from './nodes/condition-node'
 import { DelayNode } from './nodes/delay-node'
+import { WaitNode } from './nodes/wait-node'
+import { FlowEdge } from './edges/flow-edge'
+import { NodePicker } from './node-picker'
+import { BuilderUIContext, type PickerTarget } from './builder-context'
+import { BLOCKS, createNodeData, type BlockDef } from './node-catalog'
 import { BuilderNode, BuilderEdge } from './types'
 
 const nodeTypes = {
@@ -51,7 +56,10 @@ const nodeTypes = {
   actionNode: ActionNode,
   conditionNode: ConditionNode,
   delayNode: DelayNode,
+  waitNode: WaitNode,
 }
+const edgeTypes = { flow: FlowEdge }
+const NODE_GAP_X = 220
 
 interface CanvasProps {
   initialNodes?: BuilderNode[]
@@ -75,7 +83,7 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
 
   useEffect(() => {
     if (initialEdges && initialEdges.length > 0) {
-      setEdges(initialEdges)
+      setEdges(initialEdges.map((e) => ({ ...e, type: 'flow', animated: false, style: undefined })))
     }
   }, [initialEdges])
 
@@ -119,6 +127,28 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
       const data = await res.json()
       if (data.logs) {
         setTestResults(data.logs)
+        const byNode = new Map<string, any>()
+        for (const l of data.logs as any[]) byNode.set(l.nodeId, l)
+        const waiting = new Set<string>((data.pauses ?? []).map((p: any) => p.nodeId))
+        const trigger = nodes.find((n) => n.type === 'triggerNode')
+        setNodes((nds) =>
+          nds.map((n) => {
+            const log = byNode.get(n.id)
+            const status = waiting.has(n.id)
+              ? 'waiting'
+              : log
+                ? log.status === 'failed' ? 'error' : 'success'
+                : n.id === trigger?.id ? 'success' : 'idle'
+            return { ...n, data: { ...n.data, executionStatus: status, executionError: log?.error } }
+          })
+        )
+        const ranIds = new Set<string>([...byNode.keys(), ...(trigger ? [trigger.id] : [])])
+        setEdges((eds) =>
+          eds.map((e) => {
+            const ran = ranIds.has(e.source) && (byNode.has(e.target) || waiting.has(e.target))
+            return { ...e, data: { ...(e.data || {}), ran, label: ran ? '1 item' : undefined } }
+          })
+        )
       }
 
       if (data.success) {
@@ -147,12 +177,7 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
     (params: Connection) =>
       setEdges((eds) =>
         addEdge(
-          {
-            ...params,
-            type: 'smoothstep',
-            animated: true,
-            style: { strokeWidth: 2 },
-          },
+          { ...params, type: 'flow' },
           eds
         )
       ),
@@ -188,146 +213,14 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
         y: event.clientY,
       })
 
+      const block =
+        BLOCKS.find((b) => b.nodeType === type && (b.subType ?? undefined) === (subtype ?? undefined)) ??
+        BLOCKS.find((b) => b.nodeType === type)
       const newNode: BuilderNode = {
         id: uuidv4(),
         type,
         position,
-        data: { label: label || `${type} node` },
-      }
-
-      // Populate rich default data based on type
-      if (type === 'triggerNode') {
-        newNode.data = {
-          ...newNode.data,
-          triggerType: subtype || 'keyword',
-          triggerValue: '',
-        }
-      } else if (type === 'actionNode') {
-        if (subtype === 'send_template') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'send_template',
-            templateId: '',
-            actionLanguage: 'fr',
-            actionPayload: { templateVariablesMapping: {} },
-          }
-        } else if (subtype === 'send_flow') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'send_flow',
-            flowId: '',
-            buttonText: 'Ouvrir',
-            ctaMessage: 'Veuillez remplir le formulaire :',
-          }
-        } else if (subtype === 'create_saspay_payment') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'create_saspay_payment',
-            actionPayload: {
-              paymentMessage: 'Veuillez régler votre commande via le lien sécurisé suivant :',
-              paymentAmount: '',
-            },
-          }
-        } else if (subtype === 'add_tag' || subtype === 'remove_tag') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: subtype,
-            actionPayload: { tagName: '' },
-          }
-        } else if (subtype === 'assign_agent') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'assign_agent',
-            actionPayload: { agentId: '' },
-          }
-        } else if (subtype === 'ai_agent') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'ai_agent',
-            actionPayload: {
-              prompt: 'Réponds au client de façon professionnelle et concise.',
-            },
-          }
-        } else if (subtype === 'http_request') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'http_request',
-            actionPayload: {
-              method: 'POST',
-              url: '',
-              authType: 'none',
-              contentType: 'json',
-              body: '',
-              queryParams: [],
-              headersList: [],
-            },
-          }
-        } else if (subtype === 'telegram_message') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'telegram_message',
-            actionPayload: {
-              telegramOperation: 'send_message',
-              telegramBotToken: '',
-              telegramChatId: '',
-              telegramText: 'Notification Whatooz: Nouveau prospect {{ contact.name }} ({{ contact.phone }})',
-              telegramParseMode: 'HTML',
-            },
-          }
-        } else if (subtype === 'google_sheets') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'google_sheets',
-            actionPayload: {
-              sheetsOperation: 'append_row',
-              sheetsAuthMode: 'webhook_url',
-              sheetsSpreadsheetId: '',
-              sheetsSheetName: 'Feuille 1',
-              sheetsRowData: '{\n  "Date": "{{ now }}",\n  "Nom": "{{ contact.name }}",\n  "Telephone": "{{ contact.phone }}"\n}',
-            },
-          }
-        } else if (subtype === 'google_calendar') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'google_calendar',
-            actionPayload: {
-              calendarOperation: 'create_event',
-              calendarId: 'primary',
-              calendarSummary: 'Rendez-vous Whatooz: {{ contact.name }}',
-              calendarDescription: 'Rendez-vous automatique planifié via WhatsApp pour {{ contact.phone }}',
-              calendarStartTime: '',
-              calendarEndTime: '',
-              calendarAttendeeEmail: '',
-            },
-          }
-        } else if (subtype === 'notion') {
-          newNode.data = {
-            ...newNode.data,
-            actionType: 'notion',
-            actionPayload: {
-              notionOperation: 'create_page',
-              notionApiKey: '',
-              notionDatabaseId: '',
-              notionPageTitle: 'Lead: {{ contact.name }}',
-              notionPropertiesJson: '{\n  "Téléphone": "{{ contact.phone }}",\n  "Origine": "WhatsApp"\n}',
-            },
-          }
-        } else {
-          newNode.data = {
-            ...newNode.data,
-            actionType: subtype || 'send_message',
-            actionPayload: { text: '' },
-          }
-        }
-      } else if (type === 'conditionNode') {
-        newNode.data = {
-          ...newNode.data,
-          conditionField: 'message.text',
-          conditionType: 'equals',
-          conditionValue: '',
-        }
-      } else if (type === 'delayNode') {
-        newNode.data = { ...newNode.data, delayMinutes: 1 }
+        data: (block ? { ...createNodeData(block), ...(label ? { label } : {}) } : { label: label || type }) as any,
       }
 
       setNodes((nds) => nds.concat(newNode))
@@ -364,6 +257,63 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
     setSelectedNodeId((curr) => (curr === nodeId ? null : curr))
   }, [])
 
+  // ---- n8n-like quick add ("+" on outputs / edges / floating button) ----
+  const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null)
+
+  const deleteEdge = useCallback((edgeId: string) => {
+    setEdges((eds) => eds.filter((e) => e.id !== edgeId))
+  }, [])
+
+  const addFromPicker = useCallback(
+    (block: BlockDef) => {
+      const target = pickerTarget
+      setPickerTarget(null)
+      const id = uuidv4()
+      let position = { x: 0, y: 0 }
+      const newEdges: Edge[] = []
+
+      if (target?.edgeId) {
+        // Insert between two nodes: shift the downstream node to make room
+        const edge = edges.find((e) => e.id === target.edgeId)
+        const src = nodes.find((n) => n.id === edge?.source)
+        const dst = nodes.find((n) => n.id === edge?.target)
+        if (edge && src && dst) {
+          position = { x: src.position.x + NODE_GAP_X, y: src.position.y }
+          setNodes((nds) =>
+            nds.map((n) => (n.position.x >= dst.position.x && n.id !== src.id ? { ...n, position: { ...n.position, x: n.position.x + NODE_GAP_X } } : n))
+          )
+          setEdges((eds) => eds.filter((e) => e.id !== edge.id))
+          newEdges.push(
+            { id: uuidv4(), source: src.id, sourceHandle: edge.sourceHandle, target: id, type: 'flow' },
+            { id: uuidv4(), source: id, sourceHandle: block.nodeType === 'conditionNode' ? 'true' : null, target: dst.id, type: 'flow' }
+          )
+        }
+      } else if (target?.sourceNodeId) {
+        const src = nodes.find((n) => n.id === target.sourceNodeId)
+        if (src) {
+          const offsetY = target.sourceHandle === 'false' || target.sourceHandle === 'timeout' ? 150 : 0
+          position = { x: src.position.x + NODE_GAP_X, y: src.position.y + offsetY }
+          newEdges.push({ id: uuidv4(), source: src.id, sourceHandle: target.sourceHandle ?? null, target: id, type: 'flow' })
+        }
+      } else if (reactFlowInstance && reactFlowWrapper.current) {
+        const r = reactFlowWrapper.current.getBoundingClientRect()
+        position = reactFlowInstance.screenToFlowPosition({ x: r.left + r.width / 2 - 40, y: r.top + r.height / 2 - 40 })
+      }
+
+      const node = { id, type: block.nodeType, position, data: createNodeData(block) } as BuilderNode
+      setNodes((nds) => nds.concat(node))
+      if (newEdges.length) setEdges((eds) => eds.concat(newEdges))
+      setSelectedNodeId(id)
+    },
+    [pickerTarget, nodes, edges, reactFlowInstance]
+  )
+
+  const builderUI = React.useMemo(
+    () => ({ openPicker: (t: PickerTarget) => setPickerTarget(t), deleteEdge }),
+    [deleteEdge]
+  )
+  const hasTrigger = nodes.some((n) => n.type === 'triggerNode')
+
   // Keyboard shortcut for deleting selected node
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -388,6 +338,7 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
   return (
     <div className="flex w-full h-[calc(100vh-56px)] bg-background relative overflow-hidden select-none">
       <ReactFlowProvider>
+      <BuilderUIContext.Provider value={builderUI}>
         {/* Sidebar palette */}
         <div
           className={`absolute inset-y-0 left-0 z-40 h-full transform transition-transform duration-300 md:relative md:translate-x-0 ${
@@ -415,10 +366,11 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
         <div className="flex-1 h-full relative" ref={reactFlowWrapper}>
           <div className="absolute top-4 left-4 z-10 md:hidden flex gap-2">
             <button
-              onClick={() => setSidebarOpen(true)}
-              className="bg-card text-foreground border border-border p-2 rounded-md shadow-sm hover:bg-muted"
+              onClick={() => setPickerTarget({})}
+              aria-label="Ajouter une étape"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#fe5105] text-white shadow-[0_10px_24px_-8px_rgba(254,81,5,0.8)] active:scale-95"
             >
-              <Menu className="w-4 h-4" />
+              <Plus className="h-5 w-5" />
             </button>
           </div>
 
@@ -467,15 +419,27 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
             onNodeClick={onNodeClick}
             onPaneClick={onPaneClick}
             nodeTypes={nodeTypes}
-            defaultEdgeOptions={{
-              type: 'smoothstep',
-              style: { strokeWidth: 2, stroke: '#94a3b8' },
-            }}
+            edgeTypes={edgeTypes}
+            defaultEdgeOptions={{ type: 'flow' }}
             fitView
             colorMode={resolvedTheme === 'dark' ? 'dark' : 'light'}
             className="bg-background"
           >
-            <Controls className="!bg-card !border-border !shadow-sm !rounded-lg" />
+            <Controls showInteractive={false} position="bottom-left" className="!bg-card !border-border !shadow-sm !rounded-xl overflow-hidden" />
+            {nodes.length === 0 && (
+              <Panel position="top-center" className="!top-1/2 !-translate-y-1/2">
+                <button
+                  onClick={() => setPickerTarget({})}
+                  className="group flex flex-col items-center gap-3 text-muted-foreground"
+                >
+                  <span className="flex h-24 w-24 items-center justify-center rounded-2xl border-2 border-dashed border-zinc-400/70 transition group-hover:border-[#fe5105] group-hover:text-[#fe5105]">
+                    <Plus className="h-8 w-8" />
+                  </span>
+                  <span className="text-sm font-medium">Ajouter le déclencheur</span>
+                  <span className="max-w-[240px] text-center text-xs">Ex. : quand un client envoie le mot « article »</span>
+                </button>
+              </Panel>
+            )}
             <Background
               variant={BackgroundVariant.Dots}
               color="var(--border)"
@@ -661,6 +625,13 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
             </div>
           </div>
         )}
+      <NodePicker
+        open={!!pickerTarget}
+        onClose={() => setPickerTarget(null)}
+        onPick={addFromPicker}
+        allowTriggers={!pickerTarget?.sourceNodeId && !pickerTarget?.edgeId && !hasTrigger}
+      />
+      </BuilderUIContext.Provider>
       </ReactFlowProvider>
     </div>
   )
