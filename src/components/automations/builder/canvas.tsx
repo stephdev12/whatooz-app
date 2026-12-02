@@ -264,10 +264,8 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
     setEdges((eds) => eds.filter((e) => e.id !== edgeId))
   }, [])
 
-  const addFromPicker = useCallback(
-    (block: BlockDef) => {
-      const target = pickerTarget
-      setPickerTarget(null)
+  const addBlockAt = useCallback(
+    (block: BlockDef, target: PickerTarget | null) => {
       const id = uuidv4()
       let position = { x: 0, y: 0 }
       const newEdges: Edge[] = []
@@ -305,12 +303,28 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
       if (newEdges.length) setEdges((eds) => eds.concat(newEdges))
       setSelectedNodeId(id)
     },
-    [pickerTarget, nodes, edges, reactFlowInstance]
+    [nodes, edges, reactFlowInstance]
+  )
+
+  const addFromPicker = useCallback(
+    (block: BlockDef) => {
+      const target = pickerTarget
+      setPickerTarget(null)
+      addBlockAt(block, target)
+    },
+    [pickerTarget, addBlockAt]
+  )
+
+  // Palette click: chain after the selected node when there is one
+  const addBlock = useCallback(
+    (block: BlockDef) =>
+      addBlockAt(block, selectedNodeId && block.nodeType !== 'triggerNode' ? { sourceNodeId: selectedNodeId } : {}),
+    [selectedNodeId, addBlockAt]
   )
 
   const builderUI = React.useMemo(
-    () => ({ openPicker: (t: PickerTarget) => setPickerTarget(t), deleteEdge }),
-    [deleteEdge]
+    () => ({ openPicker: (t: PickerTarget) => setPickerTarget(t), deleteEdge, addBlock }),
+    [deleteEdge, addBlock]
   )
   const hasTrigger = nodes.some((n) => n.type === 'triggerNode')
 

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react'
 import { useRouter, useParams } from 'next/navigation'
 import { Canvas } from '@/components/automations/builder/canvas'
+import { ExecutionsPanel } from '@/components/automations/builder/executions-panel'
 import { BuilderNode, BuilderEdge } from '@/components/automations/builder/types'
 import { ArrowLeft, Loader2, Save, Play, Phone } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
@@ -304,6 +305,7 @@ export default function AutomationBuilderPage() {
   }
 
   const [headerVisible, setHeaderVisible] = useState(true)
+  const [view, setView] = useState<'editor' | 'executions'>('editor')
 
   if (loading) {
     return (
@@ -377,11 +379,30 @@ export default function AutomationBuilderPage() {
 
       {/* Canvas Area */}
       <div className="flex-1 overflow-hidden relative">
-        <Canvas 
-          initialNodes={nodes} 
-          initialEdges={edges} 
-          onSave={handleSave} 
-        />
+        {/* n8n-like Editor / Executions switch */}
+        <div className="absolute bottom-[calc(env(safe-area-inset-bottom)+1rem)] left-1/2 z-20 flex -translate-x-1/2 rounded-xl border border-border bg-card/95 p-1 shadow-lg backdrop-blur sm:bottom-auto sm:top-3 sm:shadow-sm">
+          {(['editor', 'executions'] as const).map((v) => (
+            <button
+              key={v}
+              onClick={() => setView(v)}
+              className={`h-8 rounded-lg px-3 text-xs font-semibold transition ${view === v ? 'bg-[#fe5105] text-white' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {v === 'editor' ? 'Éditeur' : 'Exécutions'}
+            </button>
+          ))}
+        </div>
+        {/* Canvas stays mounted to keep unsaved changes */}
+        <div className={view === 'editor' ? 'h-full' : 'hidden'}>
+          <Canvas initialNodes={nodes} initialEdges={edges} onSave={handleSave} />
+        </div>
+        {view === 'executions' && (
+          <div className="h-full pb-20 sm:pb-0 sm:pt-14">
+            <ExecutionsPanel
+              automationId={automationId}
+              nodeLabels={Object.fromEntries(nodes.map((n) => [n.id, String((n.data as any)?.label || '')]))}
+            />
+          </div>
+        )}
       </div>
     </div>
   )
