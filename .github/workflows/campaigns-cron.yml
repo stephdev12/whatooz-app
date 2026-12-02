@@ -2,7 +2,7 @@ name: Scheduled Campaigns Cron
 
 on:
   schedule:
-    # Run every 5 minutes
+    # Every 5 minutes: scheduled campaigns, workflow delays/timeouts, payment reconciliation
     - cron: '*/5 * * * *'
   workflow_dispatch:
 

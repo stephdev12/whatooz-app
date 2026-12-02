@@ -326,7 +326,8 @@ export async function executeActionNode(
         .maybeSingle()
 
       const firstScreen = flowRow?.flow_json?.screens?.[0]?.id || 'SCREEN_1'
-      const flowToken = `${flowId}_${Date.now()}`
+      // Unique per send: the Flow response is matched back to this run through it
+      const flowToken = `${flowId}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
 
       const res = await sendFlowMessage({
         phoneNumberId: config.phoneNumberId,
@@ -345,7 +346,7 @@ export async function executeActionNode(
         console.error('[Workflow Engine] Failed to log outbound flow in DB:', err)
       }
 
-      return res
+      return { ...res, flowToken }
     }
 
     case 'send_product': {
@@ -1244,9 +1245,12 @@ export async function executeAutomationWorkflow(
     action_payload?: any
   },
   context: WorkflowExecutionContext,
-  config: WorkflowEngineConfig
+  config: WorkflowEngineConfig,
+  options: { startNodeIds?: string[] } = {}
 ): Promise<WorkflowExecutionContext> {
   const nodes = automation.nodes || []
+  if (!context.pauses) context.pauses = []
+  context.phoneNumberId = context.phoneNumberId || config.phoneNumberId
   const edges = automation.edges || []
   if (!context.variables) context.variables = {}
 
@@ -1289,19 +1293,33 @@ export async function executeAutomationWorkflow(
     return context
   }
 
+  /** Targets of a node, split by output handle ('timeout' vs everything else). */
+  const targetsOf = (nodeId: string) => {
+    const out = edges.filter((e) => e.source === nodeId)
+    return {
+      next: out.filter((e) => e.sourceHandle !== 'timeout').map((e) => e.target),
+      timeout: out.filter((e) => e.sourceHandle === 'timeout').map((e) => e.target),
+    }
+  }
+  const minutesFromNow = (m: number) => new Date(Date.now() + m * 60000).toISOString()
+
   // 1. Find trigger node
   const triggerNode = nodes.find((n) => n.type === 'triggerNode')
-  if (!triggerNode) {
+  if (!triggerNode && !options.startNodeIds) {
     console.warn(`[Workflow Engine] No trigger node found in automation ${automation.id}`)
     return context
   }
 
   // 2. Traversal queue starting with outgoing nodes from trigger
   const queue: Array<{ nodeId: string; parentOutputHandle?: string }> = []
-  const initialEdges = edges.filter((e) => e.source === triggerNode.id)
-
-  for (const edge of initialEdges) {
-    queue.push({ nodeId: edge.target, parentOutputHandle: edge.sourceHandle || undefined })
+  if (options.startNodeIds) {
+    // Resuming a paused run
+    for (const id of options.startNodeIds) queue.push({ nodeId: id })
+  } else {
+    const initialEdges = edges.filter((e) => e.source === triggerNode!.id)
+    for (const edge of initialEdges) {
+      queue.push({ nodeId: edge.target, parentOutputHandle: edge.sourceHandle || undefined })
+    }
   }
 
   const visitedCount = new Map<string, number>()
@@ -1335,10 +1353,20 @@ export async function executeAutomationWorkflow(
           timestamp: new Date().toISOString(),
         })
 
-        // Queue all downstream nodes
-        const outgoing = edges.filter((e) => e.source === node.id)
-        for (const edge of outgoing) {
-          queue.push({ nodeId: edge.target })
+        const actionData = node.data as any
+        const { next, timeout } = targetsOf(node.id)
+        if (actionData.actionType === 'send_flow' && actionData.waitForResponse !== false && next.length > 0) {
+          // Durable wait: the rest of this branch runs when the customer submits the Flow
+          context.pauses.push({
+            kind: 'flow_response',
+            nodeId: node.id,
+            flowToken: output?.flowToken,
+            resumeAt: minutesFromNow(Number(actionData.timeoutMinutes) || 24 * 60),
+            nextNodeIds: next,
+            timeoutNodeIds: timeout,
+          })
+        } else {
+          for (const id of next) queue.push({ nodeId: id })
         }
       } catch (err: any) {
         console.error(`[Workflow Engine] Error executing action node ${node.id}:`, err)
@@ -1387,17 +1415,39 @@ export async function executeAutomationWorkflow(
         timestamp: new Date().toISOString(),
       })
 
-      // For reasonable delays (<= 20 seconds), sleep synchronously
-      if (delaySeconds > 0 && delaySeconds <= 20) {
-        console.log(`[Workflow Engine] Waiting ${delaySeconds} seconds before continuing workflow...`)
-        await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000))
+      const { next } = targetsOf(node.id)
+      if (delaySeconds > 20) {
+        // Durable delay: resumed by the scheduler (no serverless timeouts)
+        context.pauses.push({
+          kind: 'delay',
+          nodeId: node.id,
+          resumeAt: new Date(Date.now() + delaySeconds * 1000).toISOString(),
+          nextNodeIds: next,
+          timeoutNodeIds: [],
+        })
+      } else {
+        if (delaySeconds > 0) await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000))
+        for (const id of next) queue.push({ nodeId: id })
       }
-
-      // Queue all downstream nodes
-      const outgoing = edges.filter((e) => e.source === node.id)
-      for (const edge of outgoing) {
-        queue.push({ nodeId: edge.target })
-      }
+    } else if (node.type === 'waitNode') {
+      const w = node.data as any
+      const { next, timeout } = targetsOf(node.id)
+      context.pauses.push({
+        kind: w.waitFor === 'flow_response' ? 'flow_response' : 'reply',
+        nodeId: node.id,
+        resumeAt: minutesFromNow(Number(w.timeoutMinutes) || 24 * 60),
+        saveAs: w.saveAs || undefined,
+        nextNodeIds: next,
+        timeoutNodeIds: timeout,
+      })
+      context.logs.push({
+        nodeId: node.id,
+        nodeType: 'waitNode',
+        action: `wait_${w.waitFor || 'reply'}`,
+        status: 'success',
+        output: { waitingFor: w.waitFor || 'reply' },
+        timestamp: new Date().toISOString(),
+      })
     }
   }
 

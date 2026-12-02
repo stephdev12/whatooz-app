@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { checkAndDispatchDueCampaigns } from '@/lib/whatsapp/campaign-dispatcher'
 import { reconcilePendingPayments } from '@/lib/payments/reconcile'
+import { processDueWaits } from '@/lib/automations/runtime'
 import { hasValidCronSecret, getSessionUser } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
@@ -13,12 +14,16 @@ export async function GET(request: Request) {
   try {
     const summary = await checkAndDispatchDueCampaigns()
     // Safety net for lost SasPay webhooks (only from the scheduler, not page visits)
-    const payments = hasValidCronSecret(request) ? await reconcilePendingPayments() : undefined
+    const fromScheduler = hasValidCronSecret(request)
+    const payments = fromScheduler ? await reconcilePendingPayments() : undefined
+    // Durable workflows: finished delays + reply/Flow timeouts
+    const workflows = fromScheduler ? await processDueWaits() : undefined
     return NextResponse.json({
       success: true,
       timestamp: new Date().toISOString(),
       ...summary,
       payments,
+      workflows,
     })
   } catch (err: any) {
     console.error('[Campaign Cron Error]:', err)

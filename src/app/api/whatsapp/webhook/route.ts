@@ -14,7 +14,7 @@ import {
 import { SasPayService } from '@/lib/payments/saspay'
 import { AgentAssignmentResolver } from '@/lib/agents/AgentAssignmentResolver'
 import { AgentRuntime } from '@/lib/agents/AgentRuntime'
-import { executeAutomationWorkflow } from '@/lib/automations/workflow-engine'
+import { startRun, resumeFromIncoming } from '@/lib/automations/runtime'
 import { WorkflowExecutionContext } from '@/components/automations/builder/types'
 
 export const dynamic = 'force-dynamic'
@@ -477,101 +477,22 @@ export async function POST(request: NextRequest) {
                 let automationTriggered = false;
 
         // -------------------------------------------------------------
-        // 2.bis Auto-Reply with Payment Link for E-Commerce / Orders Flows
+        // 2.bis Resume a workflow waiting for this customer (reply / Flow response)
         // -------------------------------------------------------------
-        if (msg.interactive?.type === 'nfm_reply') {
-          try {
-            const rawNfm = msg.interactive.nfm_reply
-            const nfmData = typeof rawNfm?.response_json === 'string'
-              ? JSON.parse(rawNfm.response_json || '{}')
-              : rawNfm?.response_json || {}
-
-            const isOrderOrPayment = Boolean(
-              nfmData.modele_selectionne ||
-              nfmData.product_id ||
-              nfmData.action === 'pay_order' ||
-              nfmData.action === 'order_payment' ||
-              nfmData.adresse_livraison ||
-              nfmData.categorie_produit
-            )
-
-            if (isOrderOrPayment) {
-              const { data: userConfig } = await supabaseAdmin
-                .from('whatsapp_config')
-                .select('access_token_encrypted, phone_number_id')
-                .eq('organization_id', organizationId)
-                .maybeSingle()
-
-              if (userConfig?.access_token_encrypted) {
-                const accessToken = decrypt(userConfig.access_token_encrypted)
-                const clientName = nfmData.nom_client || customerProfileName || 'cher client'
-
-                let modelName = 'TechWave TW14 Pro (256 Go)'
-                let priceText = '325 000 FCFA (500€)'
-                let priceAmount = '325000'
-
-                const rawModel = String(nfmData.modele_selectionne || nfmData.product_id || '').toLowerCase()
-                if (rawModel.includes('apex')) {
-                  modelName = 'Apex Aura Ultra (128 Go)'
-                  priceText = '260 000 FCFA (400€)'
-                  priceAmount = '260000'
-                } else if (rawModel.includes('virtu')) {
-                  modelName = 'VirtuVision VX2'
-                  priceText = '225 000 FCFA (350€)'
-                  priceAmount = '225000'
-                } else if (rawModel.includes('nova')) {
-                  modelName = 'Nova N1 Edition'
-                  priceText = '195 000 FCFA (300€)'
-                  priceAmount = '195000'
-                } else if (nfmData.product_name) {
-                  modelName = String(nfmData.product_name)
-                  priceText = String(nfmData.price || priceText)
-                }
-
-                const deliveryAddress = nfmData.adresse_livraison || nfmData.adresse || 'Non spécifiée'
-                const orderRef = `CMD-${Math.floor(100000 + Math.random() * 900000)}`
-                const paymentUrl = `https://checkout.whatooz.com/pay?ref=${orderRef}&amount=${priceAmount}`
-
-                const paymentMsg =
-                  `🎉 *Merci pour votre commande, ${clientName} !*\n\n` +
-                  `📦 *Produit choisi :* ${modelName}\n` +
-                  `💰 *Montant total :* ${priceText}\n` +
-                  `📍 *Livraison prévue à :* ${deliveryAddress}\n\n` +
-                  `💳 *Voici votre lien sécurisé pour régler votre achat :*\n` +
-                  `👉 ${paymentUrl}\n\n` +
-                  `✅ *Moyens acceptés :* Wave, Orange Money, MTN MoMo, Carte Bancaire.\n\n` +
-                  `Dès confirmation de votre règlement, votre colis sera immédiatement expédié en 24h chrono. Merci de votre confiance ! 🚀`
-
-                const sendRes = await sendTextMessage({
-                  phoneNumberId,
-                  accessToken,
-                  to: customerPhone,
-                  text: paymentMsg,
-                })
-
-                await supabaseAdmin.from('messages').insert({
-                  conversation_id: conversationId,
-                  organization_id: organizationId,
-                  direction: 'outbound',
-                  message_type: 'text',
-                  content_text: paymentMsg,
-                  wamid: sendRes.messageId,
-                  status: 'sent',
-                })
-
-                await supabaseAdmin
-                  .from('conversations')
-                  .update({
-                    last_message_text: paymentMsg,
-                    last_message_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString(),
-                  })
-                  .eq('id', conversationId)
-              }
-            }
-          } catch (paymentLinkErr) {
-            console.error('[Webhook Flow Auto-Payment] Error:', paymentLinkErr)
+        try {
+          const consumed = await resumeFromIncoming({
+            conversationId,
+            text: contentText,
+            flowToken: flowToken || null,
+            flowResponse: flowResponseData || null,
+            message: { id: messageId, text: contentText, type: msg.type },
+          })
+          if (consumed) {
+            console.log('[Webhook] Message consumed by a waiting workflow run')
+            continue
           }
+        } catch (resumeErr) {
+          console.error('[Webhook] Workflow resume error:', resumeErr)
         }
 
         // -------------------------------------------------------------
@@ -632,10 +553,14 @@ export async function POST(request: NextRequest) {
                     // Empty keyword trigger = triggers on any incoming text message
                     shouldTrigger = true
                   } else {
-                    const keyword = effectiveTriggerValue.trim().toUpperCase()
-                    if (normalizedInput === keyword || normalizedInput.includes(keyword)) {
-                      shouldTrigger = true
-                    }
+                    // "article, commande, acheter" -> any of these words (whole word, accents ignored)
+                    const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+                    const input = ` ${norm(normalizedInput).replace(/[^A-Z0-9]+/g, ' ')} `
+                    shouldTrigger = effectiveTriggerValue
+                      .split(',')
+                      .map((k: string) => norm(k.trim()).replace(/[^A-Z0-9]+/g, ' ').trim())
+                      .filter(Boolean)
+                      .some((k: string) => input.includes(` ${k} `))
                   }
                 } else if (effectiveTriggerType === 'first_message' && isFirstMessage) {
                   shouldTrigger = true
@@ -672,14 +597,11 @@ export async function POST(request: NextRequest) {
                     logs: [],
                   }
 
-                  const resultContext = await executeAutomationWorkflow(
+                  const resultContext = await startRun(
                     auto,
                     workflowContext,
-                    {
-                      accessToken,
-                      phoneNumberId,
-                      wabaId,
-                    }
+                    { accessToken, phoneNumberId, wabaId },
+                    { triggerType: effectiveTriggerType }
                   )
 
                   if (resultContext.logs.length > 0) {

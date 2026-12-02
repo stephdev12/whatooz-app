@@ -1,6 +1,6 @@
 import { Node, Edge } from '@xyflow/react'
 
-export type BuilderNodeType = 'triggerNode' | 'actionNode' | 'conditionNode' | 'delayNode'
+export type BuilderNodeType = 'triggerNode' | 'actionNode' | 'conditionNode' | 'delayNode' | 'waitNode'
 
 export type TriggerType =
   | 'keyword'
@@ -155,6 +155,18 @@ export interface ConditionNodeData extends BaseNodeData {
   conditionValue: string
 }
 
+/**
+ * "Attendre" node (n8n Wait equivalent), durable across requests:
+ * - reply: waits for the contact's next WhatsApp message
+ * - flow_response: waits for the WhatsApp Flow sent earlier in this run
+ * Outputs: 'received' (main) and 'timeout'.
+ */
+export interface WaitNodeData extends BaseNodeData {
+  waitFor: 'reply' | 'flow_response'
+  timeoutMinutes?: number
+  saveAs?: string // variable name for the reply text
+}
+
 export interface DelayNodeData extends BaseNodeData {
   delayMinutes: number
   delaySeconds?: number
@@ -183,6 +195,10 @@ export interface WorkflowExecutionContext {
   payment?: Record<string, any>
   variables?: Record<string, any>
   steps: Record<string, any>
+  /** Set by the engine when a branch must wait (delay / reply / flow response). */
+  pauses?: WorkflowPause[]
+  runId?: string
+  phoneNumberId?: string
   logs: Array<{
     nodeId: string
     nodeType: string
@@ -192,4 +208,15 @@ export interface WorkflowExecutionContext {
     error?: string
     timestamp: string
   }>
+}
+
+export interface WorkflowPause {
+  kind: 'delay' | 'reply' | 'flow_response'
+  nodeId: string
+  /** ISO date: delay end, or timeout for reply / flow_response */
+  resumeAt?: string
+  flowToken?: string
+  saveAs?: string
+  nextNodeIds: string[]
+  timeoutNodeIds: string[]
 }
