@@ -5,6 +5,7 @@ import { validateTemplate } from '@/lib/templates/validator'
 import { compileTemplate } from '@/lib/templates/compiler'
 import { createTemplate } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 
 export async function POST(request: Request, props: { params: Promise<{ id: string }> }) {
   const params = await props.params;
@@ -35,11 +36,7 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
     const compiledPayload = compileTemplate(template)
 
     // Fetch config
-    const { data: config } = await supabase
-      .from('whatsapp_config')
-      .select('*')
-      .eq('organization_id', templateRecord.organization_id)
-      .single()
+    const config: any = await getWhatsAppConfig({ organizationId: templateRecord.organization_id, select: '*' })
 
     if (!config || !config.waba_id || !config.access_token_encrypted) {
       return NextResponse.json({ error: 'WhatsApp n\'est pas configuré pour cette organisation' }, { status: 400 })

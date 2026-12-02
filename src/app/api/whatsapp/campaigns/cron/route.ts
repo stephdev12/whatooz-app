@@ -1,9 +1,14 @@
 import { NextResponse } from 'next/server'
 import { checkAndDispatchDueCampaigns } from '@/lib/whatsapp/campaign-dispatcher'
+import { hasValidCronSecret, getSessionUser } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
+  // Scheduler (CRON_SECRET) or a logged-in user opening the campaigns page
+  if (!hasValidCronSecret(request) && !(await getSessionUser())) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
   try {
     const summary = await checkAndDispatchDueCampaigns()
     return NextResponse.json({

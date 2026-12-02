@@ -1,13 +1,15 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await context.params;
-    const orgId = req.headers.get('x-organization-id')
-    if (!orgId) return NextResponse.json({ error: 'Missing org id' }, { status: 400 })
+    const guard = await requireOrgMember(req)
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
 
     const { data, error } = await supabaseAdmin
       .from('ai_agents')
@@ -33,8 +35,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await context.params;
-    const orgId = req.headers.get('x-organization-id')
-    if (!orgId) return NextResponse.json({ error: 'Missing org id' }, { status: 400 })
+    const guard = await requireOrgMember(req, { minRole: 'MANAGER' })
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
 
     const body = await req.json()
     const { name, description, agent_config, tools } = body

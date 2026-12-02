@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkQuota } from '@/lib/quota'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,10 +18,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request)
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const { data: automations, error } = await supabaseAdmin
     .from('automations')
@@ -64,10 +64,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const quota = await checkQuota(organizationId, 'automations')
   if (!quota.allowed) {
@@ -147,10 +146,9 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const body = await request.json()
   const { id, is_active, name, trigger_type, trigger_value, action_type, action_payload, nodes, edges } = body
@@ -216,10 +214,9 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const body = await request.json().catch(() => ({}))
   const searchParams = request.nextUrl.searchParams

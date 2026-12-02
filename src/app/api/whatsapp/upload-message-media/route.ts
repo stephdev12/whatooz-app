@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { META_API_BASE } from '@/lib/whatsapp/config'
+import { requireOrgMember } from '@/lib/auth/guard'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 
 export const dynamic = 'force-dynamic'
 
@@ -15,10 +17,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
 
-    const organizationId = request.headers.get('x-organization-id')
-    if (!organizationId) {
-      return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-    }
+    const guard = await requireOrgMember(request, { minRole: 'AGENT' })
+    if (!guard.ok) return guard.response
+    const organizationId = guard.ctx.orgId
 
     const formData = await request.formData()
     const file = formData.get('file') as File | null
@@ -28,11 +29,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 1. Fetch organization WhatsApp config
-    const { data: config } = await supabaseAdmin
-      .from('whatsapp_config')
-      .select('access_token_encrypted, phone_number_id')
-      .eq('organization_id', organizationId)
-      .single()
+    const config: any = await getWhatsAppConfig({ organizationId: organizationId, select: 'access_token_encrypted, phone_number_id' })
 
     if (!config?.access_token_encrypted || !config.phone_number_id) {
       return NextResponse.json({ error: 'WhatsApp non configuré' }, { status: 400 })

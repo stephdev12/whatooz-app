@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { X, Key, Server, Loader2, Copy, Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { createClient } from '@/lib/supabase/client'
+import { useOrganization } from '@/hooks/use-organization'
 
 interface EndpointSettingsModalProps {
   flowId: string
@@ -14,17 +14,18 @@ export default function EndpointSettingsModal({ flowId, isOpen, onClose }: Endpo
   const [isGenerating, setIsGenerating] = useState(false)
   const [config, setConfig] = useState<{ active: boolean; publicKey: string | null } | null>(null)
   const [copied, setCopied] = useState(false)
+  // Active organization from context (a user can belong to several orgs)
+  const { activeOrganization: organization } = useOrganization()
 
   useEffect(() => {
     if (isOpen) {
       fetchConfig()
     }
-  }, [isOpen, flowId])
+  }, [isOpen, flowId, organization?.id])
 
   const fetchConfig = async () => {
     setIsLoading(true)
     try {
-      const { data: organization } = await createClient().from('organizations').select('id').single()
       if (!organization) return
 
       const res = await fetch(`/api/whatsapp/flows/${flowId}/endpoint-config`, {
@@ -46,7 +47,6 @@ export default function EndpointSettingsModal({ flowId, isOpen, onClose }: Endpo
   const handleGenerate = async () => {
     setIsGenerating(true)
     try {
-      const { data: organization } = await createClient().from('organizations').select('id').single()
       if (!organization) return
 
       const res = await fetch(`/api/whatsapp/flows/${flowId}/endpoint-config`, {

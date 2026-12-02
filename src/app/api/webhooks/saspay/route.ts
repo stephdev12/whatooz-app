@@ -1,123 +1,119 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { SasPayService } from '@/lib/payments/saspay'
 
+const PLATFORM_FEE = 0.025 // 2.5 % Whatooz fee on shop sales
+
+/**
+ * SasPay order-payment webhook.
+ *
+ * Security model: the payload is only a *notification*. We look up our own
+ * pending transaction for the order, then re-read the checkout session from
+ * SasPay server-to-server. Only that verified status (and amount) is applied.
+ */
 export async function POST(request: NextRequest) {
   try {
-    const rawBody = await request.text()
-    
-    // Validate SasPay signature if applicable here
-    // const signature = request.headers.get('x-saspay-signature')
+    const body = await request.json().catch(() => null)
+    if (!body) return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
 
-    const body = JSON.parse(rawBody)
-
-    // Expected SasPay payload
-    // { "order_id": "uuid", "transaction_id": "xyz", "status": "COMPLETED", "amount": 1000 }
-    
-    const event = body.event || ''
     const data = body.data || body
+    const orderId: string | undefined = data.order_id || data.metadata?.order_id
+    if (!orderId) return NextResponse.json({ success: true, ignored: true })
 
-    const orderId = data.order_id || data.checkout_session_id
-    const status = data.status
-    const transactionId = data.transaction_id || data.id
+    const { data: tx } = await supabaseAdmin
+      .from('payment_transactions')
+      .select('id, status, amount, provider_transaction_id, order_id, organization_id')
+      .eq('order_id', orderId)
+      .eq('provider', 'saspay')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
 
-    if (orderId && status) {
-      const { data: order } = await supabaseAdmin
-        .from('orders')
-        .select('id, organization_id, total_amount')
-        .eq('id', orderId)
-        .maybeSingle()
+    if (!tx?.provider_transaction_id) {
+      return NextResponse.json({ error: 'Unknown transaction' }, { status: 404 })
+    }
+    if (tx.status === 'paid') {
+      return NextResponse.json({ success: true, message: 'Already processed' })
+    }
 
-      if (order) {
-        // Idempotency check: see if payment is already processed
-        const { data: existingTx } = await supabaseAdmin
-          .from('payment_transactions')
-          .select('status')
-          .eq('order_id', orderId)
-          .eq('provider', 'saspay')
-          .maybeSingle()
-          
-        if (existingTx && existingTx.status === 'paid') {
-          console.log(`[SasPay Webhook] Order ${orderId} already paid. Skipping.`)
-          return NextResponse.json({ success: true, message: 'Already processed' }, { status: 200 })
-        }
+    const verified = await SasPayService.fetchVerifiedSession(tx.provider_transaction_id)
+    if (!verified) {
+      // Could not verify: let SasPay retry later
+      return NextResponse.json({ error: 'Verification failed' }, { status: 502 })
+    }
+    if (verified.status === 'pending') return NextResponse.json({ success: true, pending: true })
 
-        let paymentStatus = 'pending'
-        if (status === 'COMPLETED' || status === 'SUCCESS' || status === 'paid') {
-          paymentStatus = 'paid'
+    if (verified.status === 'paid' && verified.amount !== null && verified.amount < Number(tx.amount)) {
+      console.error('[SasPay Webhook] Amount mismatch', { orderId, expected: tx.amount, got: verified.amount })
+      return NextResponse.json({ error: 'Amount mismatch' }, { status: 400 })
+    }
 
-          // Get the wallet to update balance and ledger
-          const { data: wallet } = await supabaseAdmin
-            .from('wallets')
-            .select('id, available_balance')
-            .eq('organization_id', order.organization_id)
-            .single()
+    // Idempotent state transition: only one concurrent webhook wins.
+    const { data: claimed } = await supabaseAdmin
+      .from('payment_transactions')
+      .update({ status: verified.status, updated_at: new Date().toISOString() })
+      .eq('id', tx.id)
+      .neq('status', 'paid')
+      .select('id')
+    if (!claimed?.length) return NextResponse.json({ success: true, message: 'Already processed' })
 
-          if (wallet) {
-            // Apply Whatooz Fee (e.g. 2.5%)
-            const feePercent = 0.025
-            const feeAmount = Math.round(order.total_amount * feePercent)
-            const netAmount = order.total_amount - feeAmount
+    const { data: order } = await supabaseAdmin
+      .from('orders')
+      .select('id, organization_id, total_amount')
+      .eq('id', orderId)
+      .maybeSingle()
+    if (!order) return NextResponse.json({ error: 'Order not found' }, { status: 404 })
 
-            // Insert SALE transaction into ledger
-            await supabaseAdmin.from('wallet_transactions').insert({
-              wallet_id: wallet.id,
-              type: 'SALE',
-              amount: netAmount,
-              currency: 'XOF',
-              reference: order.id,
-              status: 'COMPLETED',
-              metadata: { 
-                 gross_amount: order.total_amount,
-                 fee_amount: feeAmount,
-                 saspay_transaction_id: transactionId
-              }
-            })
+    if (verified.status === 'paid') {
+      const gross = Number(order.total_amount)
+      const fee = Math.round(gross * PLATFORM_FEE)
+      const net = gross - fee
 
-            // Update available_balance atomically (in a real prod app, use RPC for strict atomicity)
-            await supabaseAdmin.from('wallets').update({
-              available_balance: wallet.available_balance + netAmount,
-              updated_at: new Date().toISOString()
-            }).eq('id', wallet.id)
-          }
-        } else if (status === 'FAILED' || status === 'failed') {
-          paymentStatus = 'failed'
-        }
+      const { error: creditError } = await supabaseAdmin.rpc('increment_wallet_balance', {
+        org_id: order.organization_id,
+        amount_to_add: net,
+      })
+      if (creditError) throw creditError
 
-        // Update payment_transactions
-        await supabaseAdmin
-          .from('payment_transactions')
-          .update({
-            status: paymentStatus,
-            updated_at: new Date().toISOString()
-          })
-          .eq('order_id', orderId)
-          .eq('provider', 'saspay')
-
-        // Update orders
-        await supabaseAdmin
-          .from('orders')
-          .update({
-            payment_status: paymentStatus.toUpperCase(),
-            payment_reference: transactionId,
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', orderId)
-
-        // Trigger Automation via Commerce Events
-        const eventType = paymentStatus === 'paid' ? 'PAYMENT_SUCCESS' : (paymentStatus === 'failed' ? 'PAYMENT_FAILED' : null)
-        if (eventType) {
-          await supabaseAdmin.from('commerce_events').insert({
-            organization_id: order.organization_id,
-            event_type: eventType,
-            order_id: orderId,
-            payload: body
-          })
-          console.log(`[SasPay Webhook] Automation trigger: ${eventType} for order ${orderId}`)
-        }
+      const { data: wallet } = await supabaseAdmin
+        .from('wallets')
+        .select('id, available_balance')
+        .eq('organization_id', order.organization_id)
+        .single()
+      if (wallet) {
+        await supabaseAdmin.from('wallet_transactions').insert({
+          wallet_id: wallet.id,
+          type: 'SALE',
+          amount: net,
+          direction: 'CREDIT',
+          reference_type: 'order',
+          reference_id: order.id,
+          balance_before: Number(wallet.available_balance) - net,
+          balance_after: wallet.available_balance,
+          status: 'COMPLETED',
+          idempotency_key: `sale:${tx.id}`,
+          metadata: { gross_amount: gross, fee_amount: fee, saspay_session: tx.provider_transaction_id },
+        })
       }
     }
 
-    return NextResponse.json({ success: true }, { status: 200 })
+    await supabaseAdmin
+      .from('orders')
+      .update({
+        payment_status: verified.status.toUpperCase(),
+        payment_reference: tx.provider_transaction_id,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', orderId)
+
+    await supabaseAdmin.from('commerce_events').insert({
+      organization_id: order.organization_id,
+      event_type: verified.status === 'paid' ? 'PAYMENT_SUCCESS' : 'PAYMENT_FAILED',
+      order_id: orderId,
+      payload: verified.raw,
+    })
+
+    return NextResponse.json({ success: true })
   } catch (err) {
     console.error('[SasPay Webhook] Error:', err)
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 })

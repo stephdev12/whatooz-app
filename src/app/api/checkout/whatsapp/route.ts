@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { validateCart } from '@/lib/commerce/cart'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -14,30 +15,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
     }
 
-    // 1. Fetch product prices to validate total amount
-    const productIds = items.map((item: any) => item.id)
-    const { data: products, error: productsError } = await supabase
-      .from('products')
-      .select('id, price, currency')
-      .in('id', productIds)
-
-    if (productsError || !products || products.length === 0) {
-      return NextResponse.json({ error: 'Products not found' }, { status: 400 })
+    // 1. Server-side validation: prices from DB, products of this shop only, sane quantities
+    const validation = await validateCart(organization_id, items)
+    if (!validation.ok) {
+      return NextResponse.json({ error: validation.error }, { status: 400 })
     }
-
-    let totalAmount = 0
-    let currency = products[0].currency
-
-    const validItems = items.map((item: any) => {
-      const product = products.find(p => p.id === item.id)
-      if (!product) throw new Error(`Product ${item.id} not found`)
-      totalAmount += product.price * item.quantity
-      return {
-        product_id: item.id,
-        quantity: item.quantity,
-        unit_price: product.price
-      }
-    })
+    const { validItems, totalAmount, currency } = validation.cart
+    if (typeof customer?.phone !== 'string' || !/^\+?\d{8,15}$/.test(customer.phone.replace(/\s/g, ''))) {
+      return NextResponse.json({ error: 'Numéro de téléphone invalide' }, { status: 400 })
+    }
 
     // 2. Find or Create Contact for the customer
     let contactId = null

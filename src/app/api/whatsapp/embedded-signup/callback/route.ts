@@ -125,7 +125,8 @@ export async function GET(request: NextRequest) {
         .from('whatsapp_config')
         .select('organization_id')
         .eq('waba_id', wabaId)
-        .single()
+        .limit(1)
+        .maybeSingle()
 
       if (existingConfig) {
         organizationId = existingConfig.organization_id

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireOrgMember } from '@/lib/auth/guard'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -25,10 +26,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request)
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   // 1. Fetch local flows
   const { data: localFlows, error: dbError } = await supabaseAdmin
@@ -159,10 +159,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const { data: config } = await supabaseAdmin
     .from('whatsapp_config')
@@ -306,10 +305,9 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const body = await request.json()
   const { flowId, flowCta, bodyText, headerText, headerImageUrl, footerText, name, flowJson, categories, publish } = body
@@ -461,10 +459,9 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const { data: config } = await supabaseAdmin
     .from('whatsapp_config')

@@ -12,4 +12,4 @@ jobs:
     steps:
       - name: Ping Whatooz Campaigns Cron Endpoint
         run: |
-          curl -s -f https://whatooz.space/api/whatsapp/campaigns/cron || true
+          curl -s -f -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" https://whatooz.space/api/whatsapp/campaigns/cron || true

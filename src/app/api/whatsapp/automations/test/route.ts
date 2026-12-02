@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { executeActionNode, executeAutomationWorkflow } from '@/lib/automations/workflow-engine'
 import { BuilderNode, BuilderEdge, WorkflowExecutionContext } from '@/components/automations/builder/types'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,10 +22,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
 
-    const organizationId = request.headers.get('x-organization-id')
-    if (!organizationId) {
-      return NextResponse.json({ error: 'Organization ID requis' }, { status: 400 })
-    }
+    const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+    if (!guard.ok) return guard.response
+    const organizationId = guard.ctx.orgId
 
     const body = await request.json()
     const {

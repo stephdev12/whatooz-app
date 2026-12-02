@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { requireOrgMember } from '@/lib/auth/guard'
 import { encrypt } from '@/lib/whatsapp/encryption'
 import {
   exchangeCodeForToken,
@@ -151,12 +152,17 @@ export async function POST(request: NextRequest) {
     }
     console.log('[EMBEDDED_SIGNUP] Step 6: User found:', currentUser.id)
 
-    // 6. Get organization ID from header
-    const targetOrganizationId = request.headers.get('x-organization-id')
-    if (!targetOrganizationId) {
-      console.error('[EMBEDDED_SIGNUP] Step 7 FAILED: No organization ID in header')
-      return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-    }
+    // 6. Caller must be OWNER/ADMIN of the target organization
+    const guard = await requireOrgMember(request, { minRole: 'ADMIN' })
+    if (!guard.ok) return guard.response
+    const targetOrganizationId = guard.ctx.orgId
+
+    // First number of the org becomes the default one
+    const { count: existingNumbers } = await supabaseAdmin
+      .from('whatsapp_config')
+      .select('id', { count: 'exact', head: true })
+      .eq('organization_id', targetOrganizationId)
+      .neq('phone_number_id', phoneNumberId)
     console.log('[EMBEDDED_SIGNUP] Step 7: Organization ID:', targetOrganizationId)
 
     // 7. Encrypt token and store in whatsapp_config
@@ -175,9 +181,11 @@ export async function POST(request: NextRequest) {
           verified_name: phoneInfo.verified_name ?? null,
           quality_rating: phoneInfo.quality_rating ?? null,
           connected: true,
+          is_default: !existingNumbers,
           updated_at: new Date().toISOString(),
         },
-        { onConflict: 'organization_id' }
+        // Multi-number schema (migration 022): unique key is phone_number_id
+        { onConflict: 'phone_number_id' }
       )
 
     if (upsertError) {

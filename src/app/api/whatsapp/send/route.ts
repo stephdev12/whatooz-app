@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { requireOrgMember } from '@/lib/auth/guard'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -45,13 +46,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'AGENT' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const body = await request.json()
-  console.log('--- WHATSAPP SEND INCOMING BODY ---', JSON.stringify(body, null, 2))
   const {
     conversationId,
     to,

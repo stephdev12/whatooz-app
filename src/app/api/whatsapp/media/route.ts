@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { uploadResumableMedia } from '@/lib/whatsapp/meta-api'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 
 export const dynamic = 'force-dynamic'
 
@@ -27,11 +28,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 1. Fetch organization WhatsApp config
-    const { data: config } = await supabaseAdmin
-      .from('whatsapp_config')
-      .select('access_token_encrypted')
-      .eq('organization_id', organizationId)
-      .single()
+    const config: any = await getWhatsAppConfig({ organizationId: organizationId, select: 'access_token_encrypted' })
 
     if (!config || !config.access_token_encrypted) {
       return NextResponse.json({ error: 'WhatsApp non configuré' }, { status: 400 })

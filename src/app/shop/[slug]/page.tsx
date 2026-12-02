@@ -1,21 +1,21 @@
-import { createClient } from '@supabase/supabase-js'
+import { supabaseAdmin } from '@/lib/supabase/admin'
 import ShopClient from './shop-client'
 import { notFound } from 'next/navigation'
 
 export const revalidate = 60 // Revalidate cache every minute
 
-export default async function ShopPage({ params }: { params: { slug: string } }) {
-  // Use anon key for public fetching, or service role. Anon key is fine because we set up public policies.
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-  )
+// Only these columns are public. Never expose access_code or billing fields.
+const PUBLIC_ORG_COLUMNS = 'id, name, slug, logo_url, theme_color, description'
+
+export default async function ShopPage({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params
+  const supabase = supabaseAdmin
 
   const { data: org } = await supabase
     .from('organizations')
-    .select('*')
-    .eq('slug', params.slug)
-    .single()
+    .select(PUBLIC_ORG_COLUMNS)
+    .eq('slug', slug)
+    .maybeSingle()
 
   if (!org) {
     notFound()

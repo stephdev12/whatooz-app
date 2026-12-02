@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,10 +19,9 @@ export async function DELETE(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'AGENT' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const { id: contactId } = await params
   if (!contactId) {

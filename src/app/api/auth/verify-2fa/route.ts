@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'crypto'
 import { NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase/admin'
 
@@ -9,25 +10,33 @@ export async function POST(req: Request) {
     }
 
     const supabase = getSupabaseAdmin()
-    
-    // Rechercher le code valide
-    const { data, error } = await supabase
+    const MAX_ATTEMPTS = 5
+
+    // Latest unexpired code for this phone (never query by code: that allows guessing)
+    const { data } = await supabase
       .from('verification_codes')
-      .select('*')
+      .select('id, code, attempts')
       .eq('phone', phone)
-      .eq('code', code)
       .gte('expires_at', new Date().toISOString())
       .order('created_at', { ascending: false })
       .limit(1)
-      .single()
+      .maybeSingle()
 
-    if (error || !data) {
-      console.error('Error verifying code:', error)
-      return NextResponse.json({ error: 'Invalid or expired code' }, { status: 400 })
+    if (!data || data.attempts >= MAX_ATTEMPTS) {
+      return NextResponse.json({ error: 'Code expiré ou trop de tentatives. Demandez un nouveau code.' }, { status: 400 })
     }
 
-    // Si on arrive ici, le code est bon. On le supprime pour éviter la réutilisation
-    await supabase.from('verification_codes').delete().eq('id', data.id)
+    const a = Buffer.from(String(code).trim())
+    const b = Buffer.from(data.code)
+    const valid = a.length === b.length && timingSafeEqual(a, b)
+
+    if (!valid) {
+      await supabase.from('verification_codes').update({ attempts: data.attempts + 1 }).eq('id', data.id)
+      return NextResponse.json({ error: 'Code invalide' }, { status: 400 })
+    }
+
+    // Single use
+    await supabase.from('verification_codes').delete().eq('phone', phone)
 
     return NextResponse.json({ success: true, message: 'Code verified successfully' })
   } catch (err: any) {

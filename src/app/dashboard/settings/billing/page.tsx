@@ -61,7 +61,7 @@ export default function BillingPage() {
     try {
       const res = await fetch('/api/checkout/subscription', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-organization-id': activeOrganization!.id },
         body: JSON.stringify({
           planId: planCode,
           organization_id: activeOrganization!.id,

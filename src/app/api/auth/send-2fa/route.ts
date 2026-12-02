@@ -1,3 +1,4 @@
+import { randomInt } from 'crypto'
 import { NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase/admin'
 
@@ -24,8 +25,18 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Ce compte existe déjà avec cet e-mail. Veuillez vous connecter.' }, { status: 400 })
     }
     
-    // Générer un code à 4 chiffres
-    const code = Math.floor(1000 + Math.random() * 9000).toString()
+    // Anti-abus : 3 codes max par numéro toutes les 10 minutes
+    const { count: recent } = await supabase
+      .from('verification_codes')
+      .select('id', { count: 'exact', head: true })
+      .eq('phone', phone)
+      .gte('created_at', new Date(Date.now() - 10 * 60 * 1000).toISOString())
+    if ((recent ?? 0) >= 3) {
+      return NextResponse.json({ error: 'Trop de demandes. Réessayez dans quelques minutes.' }, { status: 429 })
+    }
+
+    // Code à 6 chiffres, générateur cryptographique
+    const code = randomInt(0, 1_000_000).toString().padStart(6, '0')
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000) // Expire dans 10 minutes
 
     const { error: dbError } = await supabase.from('verification_codes').insert({

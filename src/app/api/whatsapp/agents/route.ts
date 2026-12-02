@@ -1,13 +1,15 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkQuota } from '@/lib/quota'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: Request) {
   try {
-    const orgId = req.headers.get('x-organization-id')
-    if (!orgId) return NextResponse.json({ error: 'Missing x-organization-id' }, { status: 400 })
+    const guard = await requireOrgMember(req)
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
 
     const { data, error } = await supabaseAdmin
       .from('ai_agents')
@@ -25,8 +27,9 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const orgId = req.headers.get('x-organization-id')
-    if (!orgId) return NextResponse.json({ error: 'Missing x-organization-id' }, { status: 400 })
+    const guard = await requireOrgMember(req, { minRole: 'MANAGER' })
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
 
     // Check plan quota for AI Agents
     const quota = await checkQuota(orgId, 'ai_agents')
@@ -80,8 +83,9 @@ export async function POST(req: Request) {
 
 export async function PATCH(req: Request) {
   try {
-    const orgId = req.headers.get('x-organization-id')
-    if (!orgId) return NextResponse.json({ error: 'Missing x-organization-id' }, { status: 400 })
+    const guard = await requireOrgMember(req, { minRole: 'MANAGER' })
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
 
     const body = await req.json()
     const { id, status } = body
@@ -104,8 +108,9 @@ export async function PATCH(req: Request) {
 
 export async function DELETE(req: Request) {
   try {
-    const orgId = req.headers.get('x-organization-id')
-    if (!orgId) return NextResponse.json({ error: 'Missing x-organization-id' }, { status: 400 })
+    const guard = await requireOrgMember(req, { minRole: 'MANAGER' })
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
 
     const body = await req.json()
     const { id } = body

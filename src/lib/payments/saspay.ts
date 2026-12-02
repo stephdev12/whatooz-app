@@ -140,6 +140,33 @@ export class SasPayService {
   }
 
   /**
+   * Server-to-server verification of a checkout session.
+   * Webhook payloads are NEVER trusted: we always re-read the session from SasPay.
+   */
+  static async fetchVerifiedSession(providerSessionId: string): Promise<{
+    status: 'paid' | 'failed' | 'pending'
+    amount: number | null
+    raw: any
+  } | null> {
+    const config = this.getConfig()
+    if (!process.env.SASPAY_API_KEY) return null
+    const res = await fetch(
+      `https://api.saspay.me/api/v1/checkout-sessions/${encodeURIComponent(providerSessionId)}/`,
+      { headers: { Authorization: `Bearer ${config.apiKey}` }, cache: 'no-store' }
+    )
+    if (!res.ok) return null
+    const data = await res.json()
+    const s = String(data.status || '').toUpperCase()
+    const status = ['SUCCESS', 'COMPLETED', 'PAID'].includes(s)
+      ? 'paid'
+      : ['FAILED', 'CANCELLED', 'EXPIRED'].includes(s)
+        ? 'failed'
+        : 'pending'
+    const amount = Number(data.amount ?? data.total_amount)
+    return { status, amount: Number.isFinite(amount) ? amount : null, raw: data }
+  }
+
+  /**
    * Check payment status from SasPay
    */
   static async checkPaymentStatus(transactionId: string): Promise<string> {

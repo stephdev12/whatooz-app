@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import { verifyPhoneNumber, subscribeWabaToApp } from '@/lib/whatsapp/meta-api'
+import { requireOrgMember } from '@/lib/auth/guard'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,10 +20,9 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request)
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const { data: configs } = await supabaseAdmin
     .from('whatsapp_config')
@@ -73,20 +74,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'ADMIN' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const body = await request.json()
 
   // Allow re-subscribing webhooks for already configured WABA
   if (body.action === 'resync') {
-    const { data: currentConfig } = await supabaseAdmin
-      .from('whatsapp_config')
-      .select('*')
-      .eq('organization_id', organizationId)
-      .single()
+    const currentConfig: any = await getWhatsAppConfig({ organizationId: organizationId, select: '*' })
 
     if (!currentConfig?.access_token_encrypted || !currentConfig.waba_id) {
       return NextResponse.json({ error: 'WhatsApp non configuré pour cette organisation' }, { status: 400 })

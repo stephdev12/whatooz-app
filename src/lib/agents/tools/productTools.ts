@@ -1,5 +1,6 @@
 import { AgentTool } from '../AgentToolRegistry';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 
 export const searchProductsTool: AgentTool = {
   name: 'search_products',
@@ -145,11 +146,7 @@ export const sendProductToUserTool: AgentTool = {
     const supabase = supabaseAdmin;
     if (!context.customerPhone) return { error: "Numéro du client introuvable" };
 
-    const { data: userConfig } = await supabase
-      .from('whatsapp_config')
-      .select('access_token_encrypted, phone_number_id')
-      .eq('organization_id', context.organizationId)
-      .single();
+    const userConfig: any = await getWhatsAppConfig({ organizationId: context.organizationId, select: 'access_token_encrypted, phone_number_id', conversationId: context.conversationId });
 
     if (!userConfig || !userConfig.access_token_encrypted) return { error: "Configuration WhatsApp non trouvée" };
 
@@ -196,11 +193,7 @@ export const sendCatalogToUserTool: AgentTool = {
     const supabase = supabaseAdmin;
     if (!context.customerPhone) return { error: "Numéro du client introuvable" };
 
-    const { data: userConfig } = await supabase
-      .from('whatsapp_config')
-      .select('access_token_encrypted, phone_number_id')
-      .eq('organization_id', context.organizationId)
-      .single();
+    const userConfig: any = await getWhatsAppConfig({ organizationId: context.organizationId, select: 'access_token_encrypted, phone_number_id', conversationId: context.conversationId });
 
     if (!userConfig || !userConfig.access_token_encrypted) return { error: "Configuration WhatsApp non trouvée" };
 
@@ -244,11 +237,7 @@ export const sendProductListToUserTool: AgentTool = {
     const supabase = supabaseAdmin;
     if (!context.customerPhone) return { error: "Numéro du client introuvable" };
 
-    const { data: userConfig } = await supabase
-      .from('whatsapp_config')
-      .select('access_token_encrypted, phone_number_id')
-      .eq('organization_id', context.organizationId)
-      .single();
+    const userConfig: any = await getWhatsAppConfig({ organizationId: context.organizationId, select: 'access_token_encrypted, phone_number_id', conversationId: context.conversationId });
 
     if (!userConfig || !userConfig.access_token_encrypted) return { error: "Configuration WhatsApp non trouvée" };
 

@@ -1,21 +1,20 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { requireOrgMember } from '@/lib/auth/guard'
 import { getPlanDefinition, normalizePlanCode } from '@/lib/plans'
 
 export async function POST(req: Request) {
   try {
-    const { planId, organization_id } = await req.json()
+    const { planId } = await req.json()
+    if (typeof planId !== 'string' || !planId) {
+      return NextResponse.json({ error: 'planId requis' }, { status: 400 })
+    }
+
+    // 1. Only OWNER/ADMIN of the organization can buy a plan
+    const guard = await requireOrgMember(req, { minRole: 'ADMIN' })
+    if (!guard.ok) return guard.response
+    const { orgId: organization_id, user } = guard.ctx
     const supabase = await createClient()
-
-    // 1. Verify user is authenticated
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    if (!organization_id) {
-      return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-    }
 
     // 2. Fetch the plan details from database or static config
     let plan: any = null
@@ -32,7 +31,7 @@ export async function POST(req: Request) {
       const { data: dbPlan } = await supabase
         .from('plans')
         .select('*')
-        .or(`code.eq.${planId},name.ilike.${planId}`)
+        .eq('code', normalizePlanCode(planId))
         .maybeSingle()
       plan = dbPlan
     }
@@ -47,23 +46,9 @@ export async function POST(req: Request) {
       }
     }
 
-    // 3. For Free tier (0 FCFA), switch directly without payment gateway
-    if (plan.price_fcfa === 0) {
-      if (plan.id) {
-        await supabase
-          .from('subscriptions')
-          .update({
-            plan_id: plan.id,
-            status: 'active',
-            current_period_end: null,
-          })
-          .eq('organization_id', organization_id)
-      }
-
-      return NextResponse.json({
-        success: true,
-        checkout_url: `${process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'}/dashboard/settings/billing?status=free_activated`,
-      })
+    // 3. No free plan: the only free access is the 1-month trial
+    if (!plan.id || !(plan.price_fcfa > 0)) {
+      return NextResponse.json({ error: 'Forfait invalide' }, { status: 400 })
     }
 
     // 4. Call SasPay API to create a checkout session for paid tiers

@@ -104,18 +104,13 @@ export default function RegisterPage() {
         })
 
         const slug = `espace-${fullName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Math.random().toString(36).substring(2, 8)}`
-        const { data: orgData } = await supabase.from('organizations').insert({
-          name: `Entreprise de ${fullName}`,
-          slug
-        }).select().single()
-
-        if (orgData) {
-          await supabase.from('organization_members').insert({
-            organization_id: orgData.id,
-            user_id: authData.user.id,
-            role: 'OWNER'
-          })
-        }
+        // Server-side RPC: creates the org + OWNER membership atomically
+        // (direct inserts into organization_members are blocked by RLS).
+        const { error: orgError } = await supabase.rpc('create_organization', {
+          org_name: `Entreprise de ${fullName}`,
+          org_slug: slug,
+        })
+        if (orgError) throw new Error(orgError.message)
       }
 
       router.push('/dashboard')
@@ -295,15 +290,15 @@ export default function RegisterPage() {
                   >
                     Code de vérification WhatsApp
                   </label>
-                  <p className="text-xs text-muted-foreground mb-4">Un code à 4 chiffres a été envoyé à {whatsapp}</p>
+                  <p className="text-xs text-muted-foreground mb-4">Un code à 6 chiffres a été envoyé à {whatsapp}</p>
                   <div className="relative">
                     <input
                       id="otpCode"
                       type="text"
-                      maxLength={4}
+                      maxLength={6}
                       value={otpCode}
                       onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="1234"
+                      placeholder="123456" inputMode="numeric" autoComplete="one-time-code"
                       required
                       className="w-full rounded-lg border border-border bg-input py-3 px-4 text-center text-xl tracking-[0.5em] font-medium text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-[#fe5105] focus:ring-1 focus:ring-[#fe5105]"
                     />

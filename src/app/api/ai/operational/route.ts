@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,10 +13,9 @@ interface ToolExecution {
 
 export async function POST(req: Request) {
   try {
-    const orgId = req.headers.get('x-organization-id')
-    if (!orgId) {
-      return NextResponse.json({ error: 'Missing x-organization-id' }, { status: 400 })
-    }
+    const guard = await requireOrgMember(req, { minRole: 'VIEWER' })
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
 
     const { message } = await req.json()
     if (!message || typeof message !== 'string') {

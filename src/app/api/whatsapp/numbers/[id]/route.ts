@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,10 +22,9 @@ export async function PATCH(
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
 
-    const organizationId = request.headers.get('x-organization-id')
-    if (!organizationId) {
-      return NextResponse.json({ error: 'Organization ID requis' }, { status: 400 })
-    }
+    const guard = await requireOrgMember(request, { minRole: 'ADMIN' })
+    if (!guard.ok) return guard.response
+    const organizationId = guard.ctx.orgId
 
     const body = await request.json()
     const { phoneLabel, isDefault } = body
@@ -106,10 +106,9 @@ export async function DELETE(
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
 
-    const organizationId = request.headers.get('x-organization-id')
-    if (!organizationId) {
-      return NextResponse.json({ error: 'Organization ID requis' }, { status: 400 })
-    }
+    const guard = await requireOrgMember(request, { minRole: 'ADMIN' })
+    if (!guard.ok) return guard.response
+    const organizationId = guard.ctx.orgId
 
     // 1. Verify target number
     const { data: targetNumber } = await supabaseAdmin

@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { FlowCrypto } from '@/lib/whatsapp/flows/crypto'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -12,10 +13,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request)
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const { data: config } = await supabaseAdmin
     .from('flow_endpoint_configs')
@@ -42,10 +42,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
+  const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
+  if (!guard.ok) return guard.response
+  const organizationId = guard.ctx.orgId
 
   const body = await request.json()
   const { action } = body

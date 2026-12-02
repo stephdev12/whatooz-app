@@ -1,61 +1,79 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@supabase/supabase-js'
+import { supabaseAdmin } from '@/lib/supabase/admin'
+import { SasPayService } from '@/lib/payments/saspay'
 
-// We use the service role key to bypass RLS since this is a webhook
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-)
+const PERIOD_MS = 30 * 24 * 60 * 60 * 1000
 
+/**
+ * SasPay subscription webhook.
+ * The payload only tells us *which* checkout session changed. Everything else
+ * (status, amount, organization, plan) is read back from SasPay itself.
+ */
 export async function POST(req: Request) {
   try {
-    const payload = await req.json()
-    console.log('Received SasPay Subscription Webhook:', payload)
+    const payload = await req.json().catch(() => null)
+    if (!payload) return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
 
-    // Security: Validate the webhook signature using process.env.SASPAY_WEBHOOK_SECRET
-    // Since we don't have the exact signature verification logic for SasPay right now, 
-    // ensure you add it before going to production.
+    const d = payload.data || payload
+    const sessionId: string | undefined = d.checkout_session_id || d.session_id || d.id
+    if (!sessionId || typeof sessionId !== 'string') {
+      return NextResponse.json({ success: true, ignored: true })
+    }
 
-    // Typically, SasPay sends the status and metadata
-    // Example: { event: 'payment.success', data: { metadata: { type: 'subscription', organization_id: '...', plan_id: '...' } } }
-    
-    // Adjust these field extractions based on the exact SasPay webhook payload
-    const event = payload.event
-    const metadata = payload.data?.metadata || payload.metadata
+    const verified = await SasPayService.fetchVerifiedSession(sessionId)
+    if (!verified) return NextResponse.json({ error: 'Verification failed' }, { status: 502 })
+    if (verified.status !== 'paid') return NextResponse.json({ success: true, status: verified.status })
 
-    if (event === 'payment.success' && metadata?.type === 'subscription') {
-      const organizationId = metadata.organization_id
-      const planId = metadata.plan_id
+    const meta = verified.raw?.metadata || verified.raw?.data?.metadata || {}
+    if (meta.type !== 'subscription' || !meta.organization_id || !meta.plan_id) {
+      return NextResponse.json({ success: true, ignored: true })
+    }
 
-      if (!organizationId || !planId) {
-        console.error('Missing organization or plan in metadata')
-        return NextResponse.json({ error: 'Invalid metadata' }, { status: 400 })
-      }
+    const { data: plan } = await supabaseAdmin
+      .from('plans')
+      .select('id, price_fcfa')
+      .eq('id', meta.plan_id)
+      .maybeSingle()
+    if (!plan) return NextResponse.json({ error: 'Unknown plan' }, { status: 400 })
+    if (verified.amount !== null && verified.amount < plan.price_fcfa) {
+      console.error('[Subscription Webhook] Amount mismatch', { sessionId, expected: plan.price_fcfa, got: verified.amount })
+      return NextResponse.json({ error: 'Amount mismatch' }, { status: 400 })
+    }
 
-      // Update the subscription in Supabase
-      // Add 30 days for a standard monthly subscription
-      const currentPeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    const { data: sub } = await supabaseAdmin
+      .from('subscriptions')
+      .select('current_period_end, last_payment_reference')
+      .eq('organization_id', meta.organization_id)
+      .maybeSingle()
 
-      const { error } = await supabase
-        .from('subscriptions')
-        .update({
-          plan_id: planId,
+    // Idempotency: the same session is applied only once
+    if (sub?.last_payment_reference === sessionId) {
+      return NextResponse.json({ success: true, message: 'Already processed' })
+    }
+
+    // Renewal extends from the later of now / current end (no lost days)
+    const base = Math.max(Date.now(), sub?.current_period_end ? Date.parse(sub.current_period_end) : 0)
+    const { error } = await supabaseAdmin
+      .from('subscriptions')
+      .upsert(
+        {
+          organization_id: meta.organization_id,
+          plan_id: plan.id,
           status: 'active',
-          current_period_end: currentPeriodEnd
-        })
-        .eq('organization_id', organizationId)
-
-      if (error) {
-        console.error('Failed to update subscription in Supabase:', error)
-        return NextResponse.json({ error: 'Database update failed' }, { status: 500 })
-      }
-
-      console.log(`Successfully updated subscription for org ${organizationId}`)
+          current_period_end: new Date(base + PERIOD_MS).toISOString(),
+          last_payment_reference: sessionId,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'organization_id' }
+      )
+    if (error) {
+      console.error('[Subscription Webhook] DB error:', error)
+      return NextResponse.json({ error: 'Database update failed' }, { status: 500 })
     }
 
     return NextResponse.json({ success: true })
-  } catch (error: any) {
-    console.error('SasPay Webhook Error:', error)
+  } catch (error) {
+    console.error('[Subscription Webhook] Error:', error)
     return NextResponse.json({ error: 'Webhook handler failed' }, { status: 500 })
   }
 }

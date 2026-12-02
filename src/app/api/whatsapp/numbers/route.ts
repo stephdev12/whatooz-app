@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin'
 import { encrypt } from '@/lib/whatsapp/encryption'
 import { verifyPhoneNumber, subscribeWabaToApp } from '@/lib/whatsapp/meta-api'
 import { checkQuota } from '@/lib/quota'
+import { requireOrgMember } from '@/lib/auth/guard'
 
 export const dynamic = 'force-dynamic'
 
@@ -20,10 +21,9 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
 
-    const organizationId = request.headers.get('x-organization-id')
-    if (!organizationId) {
-      return NextResponse.json({ error: 'Organization ID requis' }, { status: 400 })
-    }
+    const guard = await requireOrgMember(request)
+    if (!guard.ok) return guard.response
+    const organizationId = guard.ctx.orgId
 
     // 1. Fetch connected numbers
     const { data: configs, error: configError } = await supabaseAdmin
@@ -97,10 +97,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
     }
 
-    const organizationId = request.headers.get('x-organization-id')
-    if (!organizationId) {
-      return NextResponse.json({ error: 'Organization ID requis' }, { status: 400 })
-    }
+    const guard = await requireOrgMember(request, { minRole: 'ADMIN' })
+    if (!guard.ok) return guard.response
+    const organizationId = guard.ctx.orgId
 
     // 1. Quota check
     const quota = await checkQuota(organizationId, 'whatsapp_numbers')

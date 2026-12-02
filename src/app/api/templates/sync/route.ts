@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { META_API_BASE } from '@/lib/whatsapp/config'
+import { requireOrgMember } from '@/lib/auth/guard'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 
 export async function POST(request: Request) {
   try {
@@ -10,19 +12,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'organization_id is required' }, { status: 400 })
     }
 
+    const guard = await requireOrgMember(request, { orgId: organization_id, minRole: 'MANAGER' })
+    if (!guard.ok) return guard.response
     const supabase = await createClient()
-    const { data: { user }, error: authError } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
 
     // 1. Get WhatsApp config for this organization
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('waba_id, access_token_encrypted')
-      .eq('organization_id', organization_id)
-      .single()
+    const config: any = await getWhatsAppConfig({ organizationId: organization_id, select: 'waba_id, access_token_encrypted' })
+    const configError = config ? null : { message: 'WhatsApp non configuré' }
 
     if (configError || !config || !config.waba_id || !config.access_token_encrypted) {
       return NextResponse.json(
