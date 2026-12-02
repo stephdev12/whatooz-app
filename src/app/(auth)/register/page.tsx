@@ -1,9 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
+import { safeNext, queryParam } from '@/lib/safe-next'
 import { Loader2 } from 'lucide-react'
 import { CoolIcon } from '@/components/icons/coolicon'
 import { WhatoozLogo } from '@/components/ui/whatooz-logo'
@@ -19,6 +20,11 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false)
   const [step, setStep] = useState<'details' | 'otp'>('details')
   const [otpCode, setOtpCode] = useState('')
+
+  useEffect(() => {
+    const e = queryParam('email')
+    if (e) setEmail(e)
+  }, [])
   const router = useRouter()
   const supabase = createClient()
 
@@ -83,6 +89,8 @@ export default function RegisterPage() {
         password,
         options: {
           data: { full_name: fullName },
+          // If email confirmation is on, come back to the invitation after confirming
+          emailRedirectTo: `${window.location.origin}${safeNext('/dashboard')}`,
         },
       })
 
@@ -104,16 +112,20 @@ export default function RegisterPage() {
         })
 
         const slug = `espace-${fullName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Math.random().toString(36).substring(2, 8)}`
+        // Invited users join the inviting org: no empty personal org for them
+        const joiningByInvite = safeNext('').startsWith('/invite/')
         // Server-side RPC: creates the org + OWNER membership atomically
         // (direct inserts into organization_members are blocked by RLS).
-        const { error: orgError } = await supabase.rpc('create_organization', {
-          org_name: `Entreprise de ${fullName}`,
-          org_slug: slug,
-        })
-        if (orgError) throw new Error(orgError.message)
+        if (!joiningByInvite) {
+          const { error: orgError } = await supabase.rpc('create_organization', {
+            org_name: `Entreprise de ${fullName}`,
+            org_slug: slug,
+          })
+          if (orgError) throw new Error(orgError.message)
+        }
       }
 
-      router.push('/dashboard')
+      router.push(safeNext('/dashboard'))
     } catch (err: any) {
       setError(err.message)
       setLoading(false)

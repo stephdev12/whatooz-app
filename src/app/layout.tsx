@@ -3,6 +3,7 @@ import './globals.css'
 import '@/styles/bencho.css'
 import '@/styles/chat-ui.css'
 import { ThemeProvider } from '@/components/theme-provider'
+import { Toaster } from 'sonner'
 
 export const metadata: Metadata = {
   title: 'Whatooz — Automatisation WhatsApp en Afrique',
@@ -65,6 +66,7 @@ export default function RootLayout({
           disableTransitionOnChange
         >
           {children}
+          <Toaster position="top-center" richColors closeButton theme="system" />
         </ThemeProvider>
       </body>
     </html>

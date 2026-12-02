@@ -1,9 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
+import { safeNext, queryParam } from '@/lib/safe-next'
 import { Loader2 } from 'lucide-react'
 import { CoolIcon } from '@/components/icons/coolicon'
 
@@ -16,6 +17,12 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false)
   const router = useRouter()
   const supabase = createClient()
+
+  // Prefill from invitation links (/login?email=...&next=/invite/...)
+  useEffect(() => {
+    const e = queryParam('email')
+    if (e) setEmail(e)
+  }, [])
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault()
@@ -33,7 +40,8 @@ export default function LoginPage() {
       return
     }
 
-    router.push('/dashboard')
+    router.push(safeNext('/dashboard'))
+    router.refresh()
   }
 
   return (

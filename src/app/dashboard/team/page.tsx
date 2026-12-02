@@ -1,549 +1,545 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { toast } from 'sonner'
+import {
+  Plus, Loader2, Trash2, Mail, Copy, Check, RefreshCw, Key, X, Send, Clock, ChevronDown, Users, Crown,
+} from 'lucide-react'
 import { useOrganization } from '@/hooks/use-organization'
 import { usePermissions } from '@/hooks/use-permissions'
-import {
-  Plus,
-  Loader2,
-  Trash2,
-  Shield,
-  ShieldCheck,
-  User as UserIcon,
-  Mail,
-  Copy,
-  Check,
-  RefreshCw,
-  Link as LinkIcon,
-  HelpCircle,
-  Eye,
-  Key,
-  MessageSquare,
-  Sparkles,
-  AlertCircle,
-} from 'lucide-react'
 import { cn } from '@/lib/utils'
+
+type Role = 'OWNER' | 'ADMIN' | 'MANAGER' | 'AGENT' | 'VIEWER'
 
 type Member = {
   member_id: string
   user_id: string
-  role: string
+  role: Role
   joined_at: string
   full_name: string
   email: string
   avatar_url: string | null
 }
 
-const ROLES_INFO = [
-  {
-    role: 'ADMIN',
-    title: 'Administrateur',
-    color: 'text-red-500 bg-red-500/10 border-red-500/20',
-    description: 'Contrôle complet de l’espace',
-    canDo: [
-      'Gérer les clés d\'API WhatsApp et intégrations',
-      'Effectuer des retraits financiers du portefeuille',
-      'Inviter, promouvoir et supprimer des membres',
-      'Configurer et activer les agents IA et scénarios',
-    ],
-    cannotDo: [],
-  },
-  {
-    role: 'MANAGER',
-    title: 'Manager Opérations',
-    color: 'text-[#fe5105] bg-[#fe5105]/10 border-[#fe5105]/20',
-    description: 'Gestion du commerce, des agents et campagnes',
-    canDo: [
-      'Créer et modifier les agents IA et prompts',
-      'Gérer le catalogue produits et les prix',
-      'Programmer des diffusions de messages WhatsApp',
-      'Traiter les commandes et consulter l’inbox',
-    ],
-    cannotDo: [
-      'Retirer des fonds du portefeuille financier',
-      'Modifier les clés WhatsApp ou supprimer l\'entreprise',
-    ],
-  },
-  {
-    role: 'AGENT',
-    title: 'Opérateur Inbox',
-    color: 'text-blue-500 bg-blue-500/10 border-blue-500/20',
-    description: 'Traitement des conversations WhatsApp',
-    canDo: [
-      'Répondre aux messages dans l’Inbox WhatsApp',
-      'Assigner des conversations et ajouter des contacts',
-      'Prendre le relais sur l’IA en cas de réclamation',
-    ],
-    cannotDo: [
-      'Modifier les scénarios et règles de l’IA',
-      'Modifier les prix du catalogue ou voir les soldes financiers',
-    ],
-  },
-  {
-    role: 'VIEWER',
-    title: 'Lecteur / Observateur',
-    color: 'text-zinc-500 bg-zinc-500/10 border-zinc-500/20',
-    description: 'Consultation seule sans modification',
-    canDo: [
-      'Consulter les statistiques et rapports',
-      'Visualiser l\'historique des conversations et commandes',
-    ],
-    cannotDo: [
-      'Envoyer des messages WhatsApp ou modifier des données',
-    ],
-  },
-]
+type Invitation = {
+  id: string
+  email: string
+  role: Role
+  expires_at: string
+  last_sent_at: string
+  send_count: number
+  expired: boolean
+}
+
+const ROLES: Record<Role, { title: string; desc: string; badge: string }> = {
+  OWNER: { title: 'Propriétaire', desc: 'Contrôle total de l’espace', badge: 'text-amber-600 bg-amber-500/10 ring-amber-500/20 dark:text-amber-400' },
+  ADMIN: { title: 'Administrateur', desc: 'Équipe, intégrations WhatsApp, facturation et retraits', badge: 'text-red-600 bg-red-500/10 ring-red-500/20 dark:text-red-400' },
+  MANAGER: { title: 'Manager', desc: 'Automatisations, agents IA, campagnes et catalogue', badge: 'text-[#c2410c] bg-[#fe5105]/10 ring-[#fe5105]/20 dark:text-[#ff8a50]' },
+  AGENT: { title: 'Agent', desc: 'Répond aux clients dans la boîte de réception', badge: 'text-blue-600 bg-blue-500/10 ring-blue-500/20 dark:text-blue-400' },
+  VIEWER: { title: 'Observateur', desc: 'Consultation uniquement, sans modification', badge: 'text-zinc-600 bg-zinc-500/10 ring-zinc-500/20 dark:text-zinc-400' },
+}
+const RANK: Record<Role, number> = { VIEWER: 0, AGENT: 1, MANAGER: 2, ADMIN: 3, OWNER: 4 }
+
+/** Mirrors server rules (api/organization/members): OWNER untouchable, only OWNER manages ADMINs. */
+function canManage(me: Role, target: Role) {
+  if (target === 'OWNER') return false
+  if (me === 'OWNER') return true
+  return me === 'ADMIN' && target !== 'ADMIN'
+}
+function grantableRoles(me: Role): Role[] {
+  if (me === 'OWNER') return ['ADMIN', 'MANAGER', 'AGENT', 'VIEWER']
+  if (me === 'ADMIN') return ['MANAGER', 'AGENT', 'VIEWER']
+  return []
+}
+
+function initials(name: string, email: string) {
+  const src = (name || email || '?').trim()
+  const parts = src.split(/\s+/)
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : src.slice(0, 2)).toUpperCase()
+}
+
+function timeAgo(iso: string) {
+  const d = Math.round((Date.now() - Date.parse(iso)) / 60000)
+  if (d < 1) return 'à l’instant'
+  if (d < 60) return `il y a ${d} min`
+  if (d < 1440) return `il y a ${Math.round(d / 60)} h`
+  return `il y a ${Math.round(d / 1440)} j`
+}
 
 export default function TeamPage() {
-  const { activeOrganization } = useOrganization()
+  const { activeOrganization, activeRole } = useOrganization()
   const { isAdmin } = usePermissions()
+  const myRole = ((activeRole as Role) || 'VIEWER') as Role
+  const orgId = activeOrganization?.id
 
   const [members, setMembers] = useState<Member[]>([])
+  const [invitations, setInvitations] = useState<Invitation[]>([])
   const [loading, setLoading] = useState(true)
-  const [accessCode, setAccessCode] = useState<string>('')
-  const [codeLoading, setCodeLoading] = useState(false)
-  const [copiedCode, setCopiedCode] = useState(false)
-  const [copiedLink, setCopiedLink] = useState(false)
+  const [inviteOpen, setInviteOpen] = useState(false)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [accessCode, setAccessCode] = useState('')
+  const [codeBusy, setCodeBusy] = useState(false)
+  const [copied, setCopied] = useState<string | null>(null)
 
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false)
-  const [showRoleMatrix, setShowRoleMatrix] = useState(false)
-
-  // Form state
-  const [formName, setFormName] = useState('')
-  const [formEmail, setFormEmail] = useState('')
-  const [formRole, setFormRole] = useState('AGENT')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    if (activeOrganization) {
-      fetchMembers()
-      fetchAccessCode()
-    }
-  }, [activeOrganization])
-
-  const fetchAccessCode = async () => {
-    try {
-      const res = await fetch('/api/organization/access-code', {
-        headers: { 'x-organization-id': activeOrganization!.id },
+  const api = useCallback(
+    async (url: string, init: RequestInit = {}) => {
+      const res = await fetch(url, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', 'x-organization-id': orgId!, ...(init.headers || {}) },
       })
-      const data = await res.json()
-      if (res.ok && data.access_code) {
-        setAccessCode(data.access_code)
-      }
-    } catch (err) {
-      console.error(err)
-    }
-  }
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Une erreur est survenue')
+      return data
+    },
+    [orgId]
+  )
 
-  const handleRegenerateCode = async () => {
-    if (!confirm('Régénérer le code d\'accès ? Les personnes utilisant l\'ancien code ne pourront plus rejoindre.')) return
-    setCodeLoading(true)
-    try {
-      const res = await fetch('/api/organization/access-code', {
-        method: 'POST',
-        headers: { 'x-organization-id': activeOrganization!.id },
-      })
-      const data = await res.json()
-      if (res.ok && data.access_code) {
-        setAccessCode(data.access_code)
-      }
-    } catch (err) {
-      alert('Erreur lors de la régénération du code.')
-    } finally {
-      setCodeLoading(false)
-    }
-  }
-
-  const fetchMembers = async () => {
+  const load = useCallback(async () => {
+    if (!orgId) return
     setLoading(true)
     try {
-      const res = await fetch('/api/organization/members', {
-        headers: { 'x-organization-id': activeOrganization!.id },
-      })
-      const data = await res.json()
-      if (res.ok) {
-        setMembers(data.members || [])
-      }
-    } catch (err) {
-      console.error(err)
+      const [m, inv, code] = await Promise.all([
+        api('/api/organization/members'),
+        isAdmin ? api('/api/organization/invitations').catch(() => ({ invitations: [] })) : { invitations: [] },
+        isAdmin ? api('/api/organization/access-code').catch(() => ({})) : {},
+      ])
+      setMembers(m.members || [])
+      setInvitations(inv.invitations || [])
+      if ((code as any).access_code) setAccessCode((code as any).access_code)
+    } catch (e: any) {
+      toast.error(e.message)
     } finally {
       setLoading(false)
     }
+  }, [orgId, isAdmin, api])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const sortedMembers = useMemo(
+    () => [...members].sort((a, b) => RANK[b.role] - RANK[a.role] || a.full_name.localeCompare(b.full_name)),
+    [members]
+  )
+
+  async function copy(text: string, key: string) {
+    await navigator.clipboard.writeText(text)
+    setCopied(key)
+    setTimeout(() => setCopied(null), 1600)
   }
 
-  const handleAddMember = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setError('')
-    setSubmitting(true)
+  async function changeRole(m: Member, role: Role) {
+    setBusyId(m.user_id)
     try {
-      const res = await fetch('/api/organization/members', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-organization-id': activeOrganization!.id,
-        },
-        body: JSON.stringify({
-          fullName: formName,
-          email: formEmail,
-          role: formRole,
-          method: 'invite',
-        }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || "Erreur lors de l'invitation")
-
-      setIsAddModalOpen(false)
-      setFormName('')
-      setFormEmail('')
-      await fetchMembers()
-    } catch (err: any) {
-      setError(err.message)
+      await api('/api/organization/members', { method: 'PATCH', body: JSON.stringify({ targetUserId: m.user_id, role }) })
+      setMembers((list) => list.map((x) => (x.user_id === m.user_id ? { ...x, role } : x)))
+      toast.success(`${m.full_name || m.email} est maintenant ${ROLES[role].title}`)
+    } catch (e: any) {
+      toast.error(e.message)
     } finally {
-      setSubmitting(false)
+      setBusyId(null)
     }
   }
 
-  const handleDeleteMember = async (userId: string) => {
-    if (!confirm('Voulez-vous vraiment retirer ce membre de l\'organisation ?')) return
-
+  async function removeMember(m: Member) {
+    if (!confirm(`Retirer ${m.full_name || m.email} de l’équipe ? Ses conversations assignées seront libérées.`)) return
+    setBusyId(m.user_id)
     try {
-      const res = await fetch('/api/organization/members', {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-organization-id': activeOrganization!.id,
-        },
-        body: JSON.stringify({ userId }),
-      })
-      if (res.ok) {
-        await fetchMembers()
-      } else {
-        const d = await res.json()
-        alert(d.error || 'Erreur lors de la suppression')
-      }
-    } catch {
-      alert('Erreur réseau')
+      await api('/api/organization/members', { method: 'DELETE', body: JSON.stringify({ targetUserId: m.user_id }) })
+      setMembers((list) => list.filter((x) => x.user_id !== m.user_id))
+      toast.success('Membre retiré')
+    } catch (e: any) {
+      toast.error(e.message)
+    } finally {
+      setBusyId(null)
     }
   }
 
-  const copyCode = () => {
-    if (!accessCode) return
-    navigator.clipboard.writeText(accessCode)
-    setCopiedCode(true)
-    setTimeout(() => setCopiedCode(false), 2000)
+  async function resend(inv: Invitation) {
+    setBusyId(inv.id)
+    try {
+      const r = await api('/api/organization/invitations', { method: 'POST', body: JSON.stringify({ resendId: inv.id }) })
+      if (r.emailSent) toast.success(`Invitation renvoyée à ${inv.email}`)
+      else {
+        await copy(r.link, inv.id)
+        toast.warning('E-mail non envoyé : nouveau lien copié, partagez-le manuellement.')
+      }
+      load()
+    } catch (e: any) {
+      toast.error(e.message)
+    } finally {
+      setBusyId(null)
+    }
   }
 
-  const copyInviteLink = () => {
-    if (!accessCode) return
-    const url = `${window.location.origin}/join?code=${accessCode}`
-    navigator.clipboard.writeText(url)
-    setCopiedLink(true)
-    setTimeout(() => setCopiedLink(false), 2000)
+  async function revoke(inv: Invitation) {
+    if (!confirm(`Annuler l’invitation de ${inv.email} ?`)) return
+    setBusyId(inv.id)
+    try {
+      await api('/api/organization/invitations', { method: 'DELETE', body: JSON.stringify({ id: inv.id }) })
+      setInvitations((list) => list.filter((x) => x.id !== inv.id))
+      toast.success('Invitation annulée')
+    } catch (e: any) {
+      toast.error(e.message)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function regenerateCode() {
+    if (!confirm('Régénérer le code ? L’ancien code ne fonctionnera plus.')) return
+    setCodeBusy(true)
+    try {
+      const d = await api('/api/organization/access-code', { method: 'POST' })
+      setAccessCode(d.access_code)
+      toast.success('Nouveau code généré')
+    } catch (e: any) {
+      toast.error(e.message)
+    } finally {
+      setCodeBusy(false)
+    }
   }
 
   return (
-    <div className="space-y-8 max-w-6xl mx-auto pb-12">
-      {/* ─── Header ─── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground font-heading">
-            Équipe & Gouvernance
-          </h1>
+    <div className="mx-auto w-full max-w-4xl px-4 pb-28 pt-5 sm:px-6 sm:pb-10 sm:pt-8">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">Équipe</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Gérez les collaborateurs, codes d'invitation et permissions d'accès à{' '}
-            <span className="font-medium text-foreground">{activeOrganization?.name}</span>.
+            {members.length} membre{members.length > 1 ? 's' : ''}
+            {invitations.length > 0 && ` · ${invitations.length} invitation${invitations.length > 1 ? 's' : ''} en attente`}
           </p>
         </div>
-
-        <div className="flex items-center gap-3">
+        {isAdmin && (
           <button
-            onClick={() => setShowRoleMatrix(!showRoleMatrix)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-border bg-card hover:bg-muted text-xs font-medium text-foreground transition-colors shadow-2xs"
+            onClick={() => setInviteOpen(true)}
+            className="hidden h-11 shrink-0 items-center gap-2 rounded-xl bg-[#fe5105] px-4 text-sm font-semibold text-white shadow-[0_8px_24px_-10px_rgba(254,81,5,0.7)] transition hover:bg-[#e94a04] active:scale-[0.98] sm:inline-flex"
           >
-            <ShieldCheck className="w-4 h-4 text-[#fe5105]" />
-            <span>Matrice des Rôles</span>
+            <Plus className="h-4 w-4" /> Inviter un membre
           </button>
-
-          {isAdmin && (
-            <button
-              onClick={() => setIsAddModalOpen(true)}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#fe5105] hover:bg-[#e04500] text-white text-xs font-semibold transition-all shadow-xs active:scale-98"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Inviter un membre</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* ─── Access Code & Instant Join Card ─── */}
-      <div className="rounded-3xl border border-border bg-card p-6 shadow-xs relative overflow-hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-2 max-w-xl">
-            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold">
-              <Key className="w-3.5 h-3.5" />
-              <span>Accès direct & Sécurisé</span>
-            </div>
-            <h2 className="text-lg font-bold text-foreground">
-              Code d'accès de votre organisation
-            </h2>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Transmettez ce code unique à 8 caractères à vos collaborateurs. Ils pourront rejoindre instantanément votre espace de travail via la page de connexion ou le lien direct.
-            </p>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            {/* The Code Badge */}
-            <div className="flex items-center justify-between gap-4 px-4 py-2.5 rounded-2xl bg-muted/60 border border-border font-mono text-base font-bold tracking-widest text-foreground">
-              <span>{accessCode || 'CHARGEMENT'}</span>
-              <button
-                onClick={copyCode}
-                title="Copier le code"
-                className="text-muted-foreground hover:text-foreground transition-colors"
-              >
-                {copiedCode ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
-              </button>
-            </div>
-
-            {/* Quick Actions */}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={copyInviteLink}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors"
-              >
-                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <LinkIcon className="w-3.5 h-3.5" />}
-                <span>{copiedLink ? 'Lien copié !' : 'Copier le lien d’accès'}</span>
-              </button>
-
-              {isAdmin && (
-                <button
-                  onClick={handleRegenerateCode}
-                  disabled={codeLoading}
-                  title="Régénérer le code"
-                  className="p-2.5 rounded-xl border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw className={cn('w-4 h-4', codeLoading && 'animate-spin text-[#fe5105]')} />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ─── Role Permissions Matrix (Collapsible or Shown) ─── */}
-      {showRoleMatrix && (
-        <div className="rounded-3xl border border-border bg-card p-6 space-y-6">
-          <div className="flex items-center justify-between border-b border-border/60 pb-3">
-            <div>
-              <h3 className="text-base font-bold text-foreground">
-                Gouvernance et droits dans l'organisation
-              </h3>
-              <p className="text-xs text-muted-foreground">
-                Ce que chaque rôle peut voir, exécuter et modifier.
-              </p>
-            </div>
-            <button
-              onClick={() => setShowRoleMatrix(false)}
-              className="text-xs text-muted-foreground hover:text-foreground"
-            >
-              Fermer
-            </button>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {ROLES_INFO.map((info) => (
-              <div
-                key={info.role}
-                className="rounded-2xl border border-border/80 bg-muted/20 p-4 space-y-3 flex flex-col justify-between"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className={cn('text-[11px] font-bold px-2 py-0.5 rounded-full border', info.color)}>
-                      {info.title}
-                    </span>
-                  </div>
-                  <p className="text-xs text-muted-foreground font-medium">
-                    {info.description}
-                  </p>
-
-                  <div className="pt-2 border-t border-border/40 space-y-1.5">
-                    <p className="text-[10px] font-bold text-foreground uppercase tracking-wider">Autorisé :</p>
-                    {info.canDo.map((item, i) => (
-                      <p key={i} className="text-[11px] text-muted-foreground flex items-start gap-1.5">
-                        <span className="text-emerald-500 font-bold">✓</span>
-                        <span>{item}</span>
-                      </p>
-                    ))}
-                  </div>
-
-                  {info.cannotDo.length > 0 && (
-                    <div className="pt-2 border-t border-border/40 space-y-1.5">
-                      <p className="text-[10px] font-bold text-foreground uppercase tracking-wider">Restreint :</p>
-                      {info.cannotDo.map((item, i) => (
-                        <p key={i} className="text-[11px] text-muted-foreground flex items-start gap-1.5">
-                          <span className="text-red-500 font-bold">✕</span>
-                          <span>{item}</span>
-                        </p>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* ─── Members List ─── */}
-      <div className="rounded-3xl border border-border bg-card shadow-xs overflow-hidden">
-        <div className="px-6 py-4 border-b border-border/60 flex items-center justify-between bg-muted/20">
-          <div>
-            <h3 className="text-sm font-bold text-foreground">
-              Membres actifs ({members.length})
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Personnes ayant accès aux outils et conversations de cette organisation.
-            </p>
-          </div>
-        </div>
-
-        {loading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 className="w-6 h-6 animate-spin text-[#fe5105]" />
-          </div>
-        ) : members.length === 0 ? (
-          <div className="text-center py-16 text-muted-foreground text-xs">
-            Aucun membre trouvé.
-          </div>
-        ) : (
-          <div className="divide-y divide-border/60">
-            {members.map((member) => {
-              const roleMeta = ROLES_INFO.find((r) => r.role === member.role) || ROLES_INFO[2]
-
-              return (
-                <div
-                  key={member.member_id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 hover:bg-muted/10 transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-full bg-[#fe5105]/10 text-[#fe5105] flex items-center justify-center font-bold text-sm shrink-0">
-                      {member.full_name?.charAt(0).toUpperCase() || 'U'}
-                    </div>
-
-                    <div>
-                      <p className="text-sm font-bold text-foreground">{member.full_name || 'Collaborateur'}</p>
-                      <p className="text-xs text-muted-foreground">{member.email}</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between sm:justify-end gap-3">
-                    <span
-                      className={cn(
-                        'text-xs font-semibold px-2.5 py-1 rounded-full border',
-                        roleMeta.color
-                      )}
-                    >
-                      {roleMeta.title}
-                    </span>
-
-                    {isAdmin && (
-                      <button
-                        onClick={() => handleDeleteMember(member.user_id)}
-                        className="p-2 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
-                        title="Retirer le membre"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
         )}
       </div>
 
-      {/* ─── Modal : Inviter un membre ─── */}
-      {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-3xl border border-border bg-card p-6 shadow-2xl space-y-6">
+      {loading ? (
+        <div className="mt-6 space-y-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="h-[72px] animate-pulse rounded-2xl bg-muted/60" />
+          ))}
+        </div>
+      ) : (
+        <>
+          {/* Pending invitations */}
+          {isAdmin && invitations.length > 0 && (
+            <section className="mt-6">
+              <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">En attente</h2>
+              <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-dashed border-border bg-card">
+                {invitations.map((inv) => (
+                  <li key={inv.id} className="flex items-center gap-3 p-3 sm:p-4">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                      <Mail className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-foreground">{inv.email}</p>
+                      <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                        <Clock className="h-3 w-3" />
+                        {inv.expired ? 'Expirée' : `Envoyée ${timeAgo(inv.last_sent_at)}`} · {ROLES[inv.role]?.title}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <IconBtn label="Renvoyer" onClick={() => resend(inv)} disabled={busyId === inv.id}>
+                        {busyId === inv.id ? <Loader2 className="h-4 w-4 animate-spin" /> : copied === inv.id ? <Check className="h-4 w-4 text-emerald-500" /> : <Send className="h-4 w-4" />}
+                      </IconBtn>
+                      <IconBtn label="Annuler" onClick={() => revoke(inv)} disabled={busyId === inv.id} danger>
+                        <X className="h-4 w-4" />
+                      </IconBtn>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {/* Members */}
+          <section className="mt-6">
+            <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Membres</h2>
+            <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+              {sortedMembers.map((m) => {
+                const editable = isAdmin && canManage(myRole, m.role)
+                return (
+                  <li key={m.user_id} className="flex items-center gap-3 p-3 sm:p-4">
+                    {m.avatar_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={m.avatar_url} alt="" className="h-10 w-10 shrink-0 rounded-full object-cover" />
+                    ) : (
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#fe5105]/80 to-[#ff8a50] text-sm font-semibold text-white">
+                        {initials(m.full_name, m.email)}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-1.5 truncate text-sm font-medium text-foreground">
+                        {m.full_name || m.email.split('@')[0]}
+                        {m.role === 'OWNER' && <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">{m.email}</p>
+                    </div>
+
+                    {editable ? (
+                      <div className="relative shrink-0">
+                        <select
+                          aria-label="Rôle"
+                          value={m.role}
+                          disabled={busyId === m.user_id}
+                          onChange={(e) => changeRole(m, e.target.value as Role)}
+                          className={cn(
+                            'h-8 cursor-pointer appearance-none rounded-full pl-3 pr-7 text-xs font-semibold ring-1 ring-inset outline-none',
+                            ROLES[m.role].badge
+                          )}
+                        >
+                          {grantableRoles(myRole).map((r) => (
+                            <option key={r} value={r}>{ROLES[r].title}</option>
+                          ))}
+                        </select>
+                        <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 opacity-60" />
+                      </div>
+                    ) : (
+                      <span className={cn('shrink-0 rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset', ROLES[m.role]?.badge)}>
+                        {ROLES[m.role]?.title ?? m.role}
+                      </span>
+                    )}
+
+                    {editable && (
+                      <IconBtn label="Retirer" onClick={() => removeMember(m)} disabled={busyId === m.user_id} danger>
+                        {busyId === m.user_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                      </IconBtn>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+
+          {/* Access code: secondary way to join */}
+          {isAdmin && accessCode && (
+            <section className="mt-6 rounded-2xl border border-border bg-card p-4 sm:p-5">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted">
+                  <Key className="h-4 w-4 text-muted-foreground" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-semibold text-foreground">Code d’accès de l’équipe</h3>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    Toute personne qui saisit ce code sur <span className="font-medium">/join</span> rejoint l’équipe comme Agent. Préférez les invitations par e-mail pour choisir le rôle.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <code className="rounded-lg bg-muted px-3 py-1.5 font-mono text-sm font-semibold tracking-[0.2em] text-foreground">{accessCode}</code>
+                    <IconBtn label="Copier" onClick={() => copy(accessCode, 'code')}>
+                      {copied === 'code' ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
+                    </IconBtn>
+                    <IconBtn label="Régénérer" onClick={regenerateCode} disabled={codeBusy}>
+                      <RefreshCw className={cn('h-4 w-4', codeBusy && 'animate-spin')} />
+                    </IconBtn>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {!isAdmin && (
+            <p className="mt-6 flex items-center gap-2 rounded-2xl bg-muted/50 p-4 text-sm text-muted-foreground">
+              <Users className="h-4 w-4 shrink-0" /> Seuls les administrateurs peuvent inviter ou gérer les membres.
+            </p>
+          )}
+        </>
+      )}
+
+      {/* Mobile floating action */}
+      {isAdmin && (
+        <button
+          onClick={() => setInviteOpen(true)}
+          className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] right-4 z-30 inline-flex h-14 items-center gap-2 rounded-full bg-[#fe5105] px-5 text-sm font-semibold text-white shadow-[0_12px_32px_-8px_rgba(254,81,5,0.8)] active:scale-95 sm:hidden"
+        >
+          <Plus className="h-5 w-5" /> Inviter
+        </button>
+      )}
+
+      {inviteOpen && (
+        <InviteSheet
+          myRole={myRole}
+          onClose={() => setInviteOpen(false)}
+          onInvited={() => {
+            setInviteOpen(false)
+            load()
+          }}
+          api={api}
+        />
+      )}
+    </div>
+  )
+}
+
+function IconBtn({
+  label, onClick, disabled, danger, children,
+}: { label: string; onClick: () => void; disabled?: boolean; danger?: boolean; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      disabled={disabled}
+      className={cn(
+        'flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-muted disabled:opacity-50',
+        danger ? 'hover:text-red-500' : 'hover:text-foreground'
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** Bottom sheet on mobile, centered dialog on desktop. */
+function InviteSheet({
+  myRole, onClose, onInvited, api,
+}: {
+  myRole: Role
+  onClose: () => void
+  onInvited: () => void
+  api: (url: string, init?: RequestInit) => Promise<any>
+}) {
+  const roles = grantableRoles(myRole)
+  const [email, setEmail] = useState('')
+  const [role, setRole] = useState<Role>('AGENT')
+  const [message, setMessage] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [fallbackLink, setFallbackLink] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    setSending(true)
+    setError('')
+    try {
+      const r = await api('/api/organization/invitations', {
+        method: 'POST',
+        body: JSON.stringify({ email, role, message }),
+      })
+      if (r.emailSent) {
+        toast.success(`Invitation envoyée à ${email}`)
+        onInvited()
+      } else {
+        // Email provider not configured or failed: give the admin the link to share
+        setFallbackLink(r.link)
+      }
+    } catch (err: any) {
+      setError(err.message)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog" aria-modal="true">
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="relative max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl border border-border bg-background p-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] shadow-2xl animate-in slide-in-from-bottom-8 duration-200 sm:max-w-md sm:rounded-3xl sm:p-6">
+        <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-muted sm:hidden" />
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-foreground">Inviter un membre</h2>
+          <button onClick={onClose} aria-label="Fermer" className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-muted">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {fallbackLink ? (
+          <div className="mt-4 space-y-4">
+            <p className="text-sm text-muted-foreground">
+              L’invitation est créée, mais l’e-mail n’a pas pu être envoyé. Partagez ce lien avec <strong className="text-foreground">{email}</strong> (WhatsApp, SMS…) :
+            </p>
+            <div className="break-all rounded-xl bg-muted p-3 font-mono text-xs text-foreground">{fallbackLink}</div>
+            <button
+              onClick={async () => {
+                await navigator.clipboard.writeText(fallbackLink)
+                toast.success('Lien copié')
+                onInvited()
+              }}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#fe5105] text-[15px] font-semibold text-white"
+            >
+              <Copy className="h-4 w-4" /> Copier le lien
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={submit} className="mt-4 space-y-5">
             <div>
-              <h3 className="text-lg font-bold text-foreground font-heading">
-                Inviter un collaborateur
-              </h3>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Envoyez une invitation par e-mail avec un rôle attribué.
-              </p>
+              <label htmlFor="invite-email" className="mb-1.5 block text-sm font-medium text-foreground">Adresse e-mail</label>
+              <input
+                id="invite-email"
+                type="email"
+                required
+                autoFocus
+                inputMode="email"
+                autoComplete="off"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="prenom@entreprise.com"
+                className="h-12 w-full rounded-xl border border-border bg-card px-4 text-[15px] text-foreground outline-none transition focus:border-[#fe5105] focus:ring-2 focus:ring-[#fe5105]/20"
+              />
             </div>
 
-            {error && (
-              <div className="flex items-center gap-2 p-3 rounded-xl bg-destructive/10 text-destructive text-xs">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{error}</span>
+            <fieldset>
+              <legend className="mb-1.5 text-sm font-medium text-foreground">Rôle</legend>
+              <div className="space-y-2">
+                {roles.map((r) => (
+                  <label
+                    key={r}
+                    className={cn(
+                      'flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition',
+                      role === r ? 'border-[#fe5105] bg-[#fe5105]/5 ring-1 ring-[#fe5105]/30' : 'border-border hover:bg-muted/50'
+                    )}
+                  >
+                    <input type="radio" name="role" value={r} checked={role === r} onChange={() => setRole(r)} className="mt-1 accent-[#fe5105]" />
+                    <span>
+                      <span className="block text-sm font-semibold text-foreground">{ROLES[r].title}</span>
+                      <span className="block text-xs leading-relaxed text-muted-foreground">{ROLES[r].desc}</span>
+                    </span>
+                  </label>
+                ))}
               </div>
-            )}
+            </fieldset>
 
-            <form onSubmit={handleAddMember} className="space-y-4">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Nom complet</label>
-                <input
-                  type="text"
-                  required
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  placeholder="Ex : Moussa Diop"
-                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm text-foreground focus:outline-hidden focus:border-[#fe5105]"
-                />
-              </div>
+            <div>
+              <label htmlFor="invite-msg" className="mb-1.5 block text-sm font-medium text-foreground">
+                Message personnel <span className="font-normal text-muted-foreground">(facultatif)</span>
+              </label>
+              <textarea
+                id="invite-msg"
+                rows={2}
+                maxLength={500}
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="Bienvenue dans l’équipe !"
+                className="w-full resize-none rounded-xl border border-border bg-card px-4 py-3 text-sm text-foreground outline-none transition focus:border-[#fe5105] focus:ring-2 focus:ring-[#fe5105]/20"
+              />
+            </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Adresse e-mail</label>
-                <input
-                  type="email"
-                  required
-                  value={formEmail}
-                  onChange={(e) => setFormEmail(e.target.value)}
-                  placeholder="moussa@entreprise.com"
-                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm text-foreground focus:outline-hidden focus:border-[#fe5105]"
-                />
-              </div>
+            {error && <p className="rounded-xl bg-red-500/10 p-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Rôle attribué</label>
-                <select
-                  value={formRole}
-                  onChange={(e) => setFormRole(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-border bg-background text-sm text-foreground focus:outline-hidden focus:border-[#fe5105]"
-                >
-                  <option value="AGENT">Opérateur Inbox (Recommandé)</option>
-                  <option value="MANAGER">Manager Opérations</option>
-                  <option value="VIEWER">Lecteur (Lecture seule)</option>
-                  <option value="ADMIN">Administrateur</option>
-                </select>
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-border hover:bg-muted text-xs font-medium text-foreground transition-colors"
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#fe5105] hover:bg-[#e04500] text-white text-xs font-semibold transition-all disabled:opacity-50"
-                >
-                  {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                  <span>Envoyer l'invitation</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+            <button
+              type="submit"
+              disabled={sending}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#fe5105] text-[15px] font-semibold text-white shadow-[0_8px_24px_-10px_rgba(254,81,5,0.7)] transition hover:bg-[#e94a04] active:scale-[0.98] disabled:opacity-60"
+            >
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              Envoyer l’invitation
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   )
 }

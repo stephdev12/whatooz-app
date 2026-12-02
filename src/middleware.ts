@@ -35,13 +35,17 @@ export async function middleware(request: NextRequest) {
   if (!user && pathname.startsWith('/dashboard')) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
+    url.search = `?next=${encodeURIComponent(pathname + request.nextUrl.search)}`
     return NextResponse.redirect(url)
   }
 
   // Already logged in — redirect away from auth pages
   if (user && (pathname === '/login' || pathname === '/register')) {
+    const next = request.nextUrl.searchParams.get('next')
+    const safe = next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\')
     const url = request.nextUrl.clone()
-    url.pathname = '/dashboard/inbox'
+    url.search = ''
+    url.pathname = safe ? next : '/dashboard/inbox'
     return NextResponse.redirect(url)
   }
 

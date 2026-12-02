@@ -1,179 +1,117 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { checkQuota } from '@/lib/quota'
+import { requireOrgMember, type OrgRole } from '@/lib/auth/guard'
+import { getOrganizationPlan } from '@/lib/quota'
+import { isPlatformAdmin } from '@/lib/admin'
+import { createInvitation, canGrantRole } from '@/lib/invitations'
 
 export const dynamic = 'force-dynamic'
 
-/**
- * GET /api/organization/members
- * Lists all members of the current organization.
- */
+/** Can `actor` modify or remove a member currently holding `target`? */
+function canManage(actor: OrgRole, target: OrgRole) {
+  if (target === 'OWNER') return false
+  if (actor === 'OWNER') return true
+  return actor === 'ADMIN' && target !== 'ADMIN'
+}
+
+async function memberRole(orgId: string, userId: string) {
+  const { data } = await supabaseAdmin
+    .from('organization_members')
+    .select('role')
+    .eq('organization_id', orgId)
+    .eq('user_id', userId)
+    .maybeSingle()
+  return (data?.role as OrgRole | undefined) ?? null
+}
+
+/** GET — members of the organization (any member). */
 export async function GET(request: NextRequest) {
+  const g = await requireOrgMember(request)
+  if (!g.ok) return g.response
+
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
-
-  // Fetch using the secure view created in Migration 004
   const { data: members, error } = await supabase
     .from('organization_members_view')
     .select('*')
-    .eq('organization_id', organizationId)
+    .eq('organization_id', g.ctx.orgId)
     .order('joined_at', { ascending: true })
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
-  }
-
-  return NextResponse.json({ members })
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  return NextResponse.json({ members, myRole: g.ctx.role })
 }
 
-/**
- * POST /api/organization/members
- * Invite a new user by email or create them manually.
- */
+/** POST — add a member = send an invitation { email, role, message? } (OWNER/ADMIN). */
 export async function POST(request: NextRequest) {
-  const supabase = await createClient()
-  const { data: { user: currentUser } } = await supabase.auth.getUser()
+  const g = await requireOrgMember(request, { minRole: 'ADMIN' })
+  if (!g.ok) return g.response
+  const { orgId, user, role } = g.ctx
+  const body = await request.json().catch(() => ({}))
 
-  if (!currentUser) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
-
-  // Verify the current user is OWNER or ADMIN
-  const { data: membership } = await supabase
-    .from('organization_members')
-    .select('role')
-    .eq('organization_id', organizationId)
-    .eq('user_id', currentUser.id)
-    .single()
-
-  if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
-    return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
-  }
-
-  // Check Agent Quota
-  const quota = await checkQuota(organizationId, 'agents')
-  if (!quota.allowed) {
-    return NextResponse.json({ error: quota.error }, { status: 403 })
-  }
-
-  const body = await request.json()
-  const { email, fullName, role = 'AGENT', method = 'invite', password } = body
-
-  if (!email || !fullName) {
-    return NextResponse.json({ error: 'Email and full name are required' }, { status: 400 })
-  }
-
-  try {
-    let newUserId: string
-
-    if (method === 'manual' && password) {
-      // Create user manually
-      const { data: newUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
-        email,
-        password,
-        email_confirm: true,
-        user_metadata: { full_name: fullName }
-      })
-      if (createError) throw createError
-      newUserId = newUser.user.id
-    } else {
-      // Invite via magic link
-      const { data: inviteData, error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(email, {
-        data: { full_name: fullName }
-      })
-      if (inviteError) throw inviteError
-      newUserId = inviteData.user.id
-    }
-
-    // Add profile
-    await supabaseAdmin.from('profiles').upsert({
-      user_id: newUserId,
-      full_name: fullName,
-      email: email,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    })
-
-    // Add to organization_members
-    const { error: memberError } = await supabaseAdmin.from('organization_members').insert({
-      organization_id: organizationId,
-      user_id: newUserId,
-      role: role
-    })
-
-    if (memberError) throw memberError
-
-    return NextResponse.json({ success: true, userId: newUserId })
-  } catch (error: any) {
-    console.error('Error adding member:', error)
-    return NextResponse.json({ error: error.message || 'Failed to add member' }, { status: 500 })
-  }
+  const result = await createInvitation({
+    orgId,
+    actorId: user.id,
+    actorRole: role,
+    email: String(body.email ?? ''),
+    role: String(body.role ?? 'AGENT'),
+    message: typeof body.message === 'string' ? body.message : undefined,
+    maxMembers: isPlatformAdmin(user.email) ? undefined : (await getOrganizationPlan(orgId)).plan.limits.users,
+  })
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+  return NextResponse.json({ success: true, invited: true, ...result.data })
 }
 
-/**
- * DELETE /api/organization/members
- * Remove a member from the organization
- */
-export async function DELETE(request: NextRequest) {
-  const supabase = await createClient()
-  const { data: { user: currentUser } } = await supabase.auth.getUser()
+/** PATCH — change a member's role { targetUserId, role } (OWNER/ADMIN, hierarchy enforced). */
+export async function PATCH(request: NextRequest) {
+  const g = await requireOrgMember(request, { minRole: 'ADMIN' })
+  if (!g.ok) return g.response
+  const { orgId, user, role: actor } = g.ctx
+  const { targetUserId, role } = await request.json().catch(() => ({}))
 
-  if (!currentUser) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  if (!targetUserId || !role) return NextResponse.json({ error: 'targetUserId et role requis' }, { status: 400 })
+  if (targetUserId === user.id) return NextResponse.json({ error: 'Vous ne pouvez pas modifier votre propre rôle' }, { status: 400 })
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
-
-  // Verify the current user is OWNER or ADMIN
-  const { data: membership } = await supabase
-    .from('organization_members')
-    .select('role')
-    .eq('organization_id', organizationId)
-    .eq('user_id', currentUser.id)
-    .single()
-
-  if (!membership || !['OWNER', 'ADMIN'].includes(membership.role)) {
-    return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
-  }
-
-  const body = await request.json()
-  const { targetUserId } = body
-
-  if (!targetUserId) {
-    return NextResponse.json({ error: 'targetUserId is required' }, { status: 400 })
-  }
-
-  if (targetUserId === currentUser.id) {
-    return NextResponse.json({ error: 'Cannot remove yourself' }, { status: 400 })
+  const current = await memberRole(orgId, targetUserId)
+  if (!current) return NextResponse.json({ error: 'Membre introuvable' }, { status: 404 })
+  if (!canManage(actor, current) || !canGrantRole(actor, role)) {
+    return NextResponse.json({ error: 'Permissions insuffisantes pour ce changement de rôle' }, { status: 403 })
   }
 
   const { error } = await supabaseAdmin
     .from('organization_members')
-    .delete()
-    .eq('organization_id', organizationId)
+    .update({ role, updated_at: new Date().toISOString() })
+    .eq('organization_id', orgId)
     .eq('user_id', targetUserId)
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  return NextResponse.json({ success: true })
+}
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
-  }
+/** DELETE — remove a member { targetUserId } (hierarchy enforced; the OWNER cannot be removed). */
+export async function DELETE(request: NextRequest) {
+  const g = await requireOrgMember(request, { minRole: 'ADMIN' })
+  if (!g.ok) return g.response
+  const { orgId, user, role: actor } = g.ctx
+  const { targetUserId } = await request.json().catch(() => ({}))
+
+  if (!targetUserId) return NextResponse.json({ error: 'targetUserId requis' }, { status: 400 })
+  if (targetUserId === user.id) return NextResponse.json({ error: 'Vous ne pouvez pas vous retirer vous-même' }, { status: 400 })
+
+  const current = await memberRole(orgId, targetUserId)
+  if (!current) return NextResponse.json({ error: 'Membre introuvable' }, { status: 404 })
+  if (!canManage(actor, current)) return NextResponse.json({ error: 'Permissions insuffisantes' }, { status: 403 })
+
+  const { error } = await supabaseAdmin
+    .from('organization_members')
+    .delete()
+    .eq('organization_id', orgId)
+    .eq('user_id', targetUserId)
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+
+  // Unassign their open conversations so nothing gets stuck
+  await supabaseAdmin
+    .from('conversations')
+    .update({ assigned_user_id: null })
+    .eq('organization_id', orgId)
+    .eq('assigned_user_id', targetUserId)
 
   return NextResponse.json({ success: true })
 }
