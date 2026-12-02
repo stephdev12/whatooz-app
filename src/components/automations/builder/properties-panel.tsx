@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useEffect, useState, useMemo } from 'react'
+import { DelaySection, WaitSection, FlowWaitSection, GoogleSheetsSection, commonVariables } from './panel-sections'
 import { BuilderNode, BuilderEdge } from './types'
 import { useOrganization } from '@/hooks/use-organization'
 import { createClient } from '@/lib/supabase/client'
@@ -670,6 +671,8 @@ export function PropertiesPanel({
                   </select>
                 </div>
 
+                <FlowWaitSection data={selectedNode.data} onChange={handleChange} />
+
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-foreground">Texte du bouton CTA</label>
                   <input
@@ -1332,7 +1335,16 @@ export function PropertiesPanel({
             )}
 
             {/* GOOGLE SHEETS */}
-            {selectedNode.data.actionType === 'google_sheets' && (
+            {selectedNode.data.actionType === 'google_sheets' &&
+              !(selectedNode.data.actionPayload as any)?.sheetsAuthMode && (
+                <GoogleSheetsSection
+                  data={selectedNode.data}
+                  onChange={handleChange}
+                  variables={commonVariables(upstreamFlowVariables.map((v) => v.name))}
+                />
+              )}
+
+            {selectedNode.data.actionType === 'google_sheets' && !!(selectedNode.data.actionPayload as any)?.sheetsAuthMode && (
               <div className="space-y-3">
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-foreground">Opération</label>
@@ -1796,36 +1808,10 @@ export function PropertiesPanel({
         {/* ============================================================== */}
         {/* DELAY PROPERTIES                                               */}
         {/* ============================================================== */}
-        {selectedNode.type === 'delayNode' && (
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-foreground">
-                Temps d'attente (minutes)
-              </label>
-              <input
-                type="number"
-                min="1"
-                max="1440"
-                className="w-full px-3 py-2 border border-border bg-background text-foreground rounded-lg text-xs"
-                value={(selectedNode.data.delayMinutes as number) || 1}
-                onChange={(e) => handleChange('delayMinutes', parseInt(e.target.value, 10))}
-              />
-            </div>
-            {/* Presets */}
-            <div className="flex flex-wrap gap-1.5">
-              {[1, 5, 15, 30, 60].map((mins) => (
-                <button
-                  key={mins}
-                  type="button"
-                  onClick={() => handleChange('delayMinutes', mins)}
-                  className="px-2.5 py-1 rounded-md bg-muted text-xs text-muted-foreground hover:text-foreground border border-border"
-                >
-                  {mins >= 60 ? `${mins / 60}h` : `${mins} min`}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+        {selectedNode.type === 'delayNode' && <DelaySection data={selectedNode.data} onChange={handleChange} />}
+
+        {/* WAIT FOR REPLY */}
+        {(selectedNode.type as string) === 'waitNode' && <WaitSection data={selectedNode.data} onChange={handleChange} />}
       </div>
 
       {/* Delete Block Button at Bottom */}

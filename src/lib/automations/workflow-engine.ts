@@ -325,22 +325,28 @@ export async function executeActionNode(
         throw new Error(`ID de flow manquant pour le nœud ${node.id}`)
       }
 
-      // Get flow details to fetch screen_id if needed
+      // The builder stores the local flow id (uuid); Meta expects meta_flow_id. Accept both.
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(flowId))
       const { data: flowRow } = await supabaseAdmin
         .from('whatsapp_flows')
         .select('*')
-        .eq('meta_flow_id', flowId)
+        .eq('organization_id', context.organizationId)
+        .eq(isUuid ? 'id' : 'meta_flow_id', flowId)
         .maybeSingle()
+      const metaFlowId = flowRow?.meta_flow_id || (isUuid ? null : flowId)
+      if (!metaFlowId) {
+        throw new Error('Ce Flow n’est pas encore publié sur WhatsApp : publiez-le depuis le Flow Builder')
+      }
 
       const firstScreen = flowRow?.flow_json?.screens?.[0]?.id || 'SCREEN_1'
       // Unique per send: the Flow response is matched back to this run through it
-      const flowToken = `${flowId}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+      const flowToken = `${metaFlowId}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
 
       const res = await sendFlowMessage({
         phoneNumberId: config.phoneNumberId,
         accessToken: config.accessToken,
         to: recipientPhone,
-        flowId,
+        flowId: metaFlowId,
         flowToken,
         flowCta,
         screen: firstScreen,

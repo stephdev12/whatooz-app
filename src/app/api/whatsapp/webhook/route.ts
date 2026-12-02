@@ -568,8 +568,19 @@ export async function POST(request: NextRequest) {
                   // If a specific flow ID is required, check if flowToken starts with it
                   if (!effectiveTriggerValue) {
                     shouldTrigger = true
-                  } else if (flowToken && flowToken.startsWith(effectiveTriggerValue)) {
-                    shouldTrigger = true
+                  } else if (flowToken) {
+                    // Trigger may hold the local flow id (uuid) or the Meta flow id
+                    let expected = String(effectiveTriggerValue)
+                    if (/^[0-9a-f-]{36}$/i.test(expected)) {
+                      const { data: fr } = await supabaseAdmin
+                        .from('whatsapp_flows')
+                        .select('meta_flow_id')
+                        .eq('id', expected)
+                        .eq('organization_id', organizationId)
+                        .maybeSingle()
+                      expected = fr?.meta_flow_id || expected
+                    }
+                    shouldTrigger = flowToken.startsWith(expected)
                   }
                 } else if (effectiveTriggerType === 'order_created' && msg.type === 'order') {
                   shouldTrigger = true
