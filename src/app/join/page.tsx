@@ -73,7 +73,7 @@ function JoinContent() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col justify-center items-center px-4 bg-background text-foreground">
+    <div className="min-h-dvh flex flex-col justify-center items-center px-4 bg-background text-foreground">
       <div className="w-full max-w-md space-y-8 p-8 rounded-3xl border border-border bg-card shadow-lg">
         {/* Logo & Header */}
         <div className="flex flex-col items-center text-center space-y-3">
@@ -156,7 +156,7 @@ export default function JoinPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="min-h-dvh flex items-center justify-center bg-background">
           <Loader2 className="w-6 h-6 animate-spin text-[#fe5105]" />
         </div>
       }

@@ -309,14 +309,14 @@ export default function AutomationBuilderPage() {
 
   if (loading) {
     return (
-      <div className="flex h-screen items-center justify-center">
+      <div className="flex h-dvh items-center justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
       </div>
     )
   }
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden bg-background relative">
+    <div className="flex flex-col h-dvh overflow-hidden bg-background relative">
       {/* Header */}
       <div className={`transition-all duration-300 ease-in-out ${headerVisible ? 'translate-y-0' : '-translate-y-full absolute w-full z-50'}`}>
         <header className="flex h-auto min-h-14 shrink-0 items-center gap-2 sm:gap-4 border-b border-border bg-card px-2 sm:px-6 shadow-sm overflow-x-auto whitespace-nowrap py-2 sm:py-0">

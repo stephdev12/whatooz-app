@@ -442,7 +442,7 @@ export default function InboxPage() {
                       <X className="h-4 w-4" />
                     </button>
                   </div>
-                  <div className="h-[calc(100vh-3.5rem)] lg:h-full overflow-y-auto">
+                  <div className="h-[calc(100dvh-3.5rem)] lg:h-full overflow-y-auto">
                     <ContactSidebar contact={selectedConvo.contact} />
                   </div>
                 </div>

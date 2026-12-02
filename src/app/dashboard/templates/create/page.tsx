@@ -183,7 +183,7 @@ function CreateTemplateContent() {
 
   if (!template.type) {
     return (
-      <div className="flex flex-col gap-6 w-full max-w-[1400px] mx-auto h-[calc(100vh-6rem)] relative">
+      <div className="flex flex-col gap-6 w-full max-w-[1400px] mx-auto h-[calc(100dvh-6rem)] relative">
         <div className="flex items-center gap-4 mt-6 px-4">
           <Link href="/dashboard/templates">
             <Button variant="ghost" size="icon" className="rounded-full">
@@ -208,7 +208,7 @@ function CreateTemplateContent() {
   }
 
   return (
-    <div className="flex flex-col gap-6 w-full max-w-[1400px] mx-auto h-[calc(100vh-6rem)] relative">
+    <div className="flex flex-col gap-6 w-full max-w-[1400px] mx-auto h-[calc(100dvh-6rem)] relative">
       
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shrink-0">

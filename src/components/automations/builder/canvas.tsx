@@ -350,7 +350,7 @@ export function Canvas({ initialNodes = [], initialEdges = [], onSave }: CanvasP
   }
 
   return (
-    <div className="flex w-full h-[calc(100vh-56px)] bg-background relative overflow-hidden select-none">
+    <div className="flex w-full h-[calc(100dvh-56px)] bg-background relative overflow-hidden select-none">
       <ReactFlowProvider>
       <BuilderUIContext.Provider value={builderUI}>
         {/* Sidebar palette */}

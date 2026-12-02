@@ -30,7 +30,7 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
 
   if (authLoading || (user && orgLoading)) {
     return (
-      <div className="flex h-screen items-center justify-center bg-noisy-canvas">
+      <div className="flex h-dvh items-center justify-center bg-noisy-canvas">
         <div className="flex flex-col items-center gap-3">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#fe5105] border-t-transparent" />
           <p className="text-sm font-medium text-muted-foreground">Chargement de votre espace Whatooz...</p>

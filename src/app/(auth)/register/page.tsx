@@ -133,7 +133,7 @@ export default function RegisterPage() {
   }
 
   return (
-    <div className="flex min-h-screen bg-background p-0 lg:p-8">
+    <div className="flex min-h-dvh bg-background p-0 lg:p-8">
       
       {/* Left side: Branding / Marketing (Hidden on mobile) */}
       <div className="hidden lg:flex flex-1 flex-col justify-between rounded-[32px] bg-gradient-to-br from-[#fe5105]/10 via-[#fe5105]/5 to-transparent p-12 relative overflow-hidden">

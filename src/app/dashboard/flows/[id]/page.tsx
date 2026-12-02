@@ -185,14 +185,14 @@ export default function FlowBuilderPage({ params }: { params: Promise<{ id: stri
 
   if (isLoading) {
     return (
-      <div className="flex h-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
+      <div className="flex h-dvh items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
       </div>
     )
   }
 
   return (
-    <div className="flex flex-col h-screen bg-slate-50 dark:bg-slate-950 overflow-hidden text-sm">
+    <div className="flex flex-col h-dvh bg-slate-50 dark:bg-slate-950 overflow-hidden text-sm">
       <EndpointSettingsModal 
         flowId={id} 
         isOpen={showEndpointSettings} 

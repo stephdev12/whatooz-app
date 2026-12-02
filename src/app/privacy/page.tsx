@@ -10,7 +10,7 @@ export default function PrivacyPolicyPage() {
   const lastUpdated = '19 septembre 2026'
 
   return (
-    <div className="min-h-screen bg-background text-foreground antialiased selection:bg-[#fe5105]/20 selection:text-[#fe5105]">
+    <div className="min-h-dvh bg-background text-foreground antialiased selection:bg-[#fe5105]/20 selection:text-[#fe5105]">
       {/* Top Navigation */}
       <header className="sticky top-0 z-50 border-b border-border bg-background/80 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">

@@ -103,7 +103,7 @@ export default function WalletPage() {
     : transactions.filter(t => t.type === filter)
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] flex-col gap-6 p-6">
+    <div className="flex h-[calc(100dvh-4rem)] flex-col gap-6 p-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Portefeuille</h1>
@@ -220,7 +220,8 @@ export default function WalletPage() {
                   <p className="text-sm text-muted-foreground max-w-sm">Vos paiements et retraits apparaîtront ici.</p>
                 </div>
               ) : (
-                <table className="w-full text-left text-sm text-muted-foreground">
+                <div className="-mx-1 overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left text-sm text-muted-foreground">
                   <thead className="bg-secondary/50 text-xs uppercase text-muted-foreground sticky top-0 backdrop-blur-md">
                     <tr>
                       <th className="px-6 py-4 font-medium">Date</th>
@@ -276,6 +277,7 @@ export default function WalletPage() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
           </div>
