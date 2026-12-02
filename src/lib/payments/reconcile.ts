@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { getCheckoutStatus, type NormalizedStatus } from './saspay-api'
+import { triggerEventAutomations } from '@/lib/automations/runtime'
 
 const PLATFORM_FEE = 0.025 // 2.5 % Whatooz fee on shop sales
 const PERIOD_MS = 30 * 24 * 60 * 60 * 1000
@@ -26,7 +27,7 @@ async function applyOrderPayment(
 
   const { data: order } = await supabaseAdmin
     .from('orders')
-    .select('id, organization_id, total_amount')
+    .select('id, organization_id, total_amount, currency, contact_id, conversation_id, customer_phone')
     .eq('id', tx.order_id)
     .maybeSingle()
   if (!order) return false
@@ -80,6 +81,23 @@ async function applyOrderPayment(
     order_id: order.id,
     payload: raw as any,
   })
+
+  // Runs "Paiement confirmé" automations (e.g. thank-you message, add to sheet)
+  if (order.customer_phone) {
+    try {
+      await triggerEventAutomations({
+        organizationId: order.organization_id,
+        triggerType: status === 'paid' ? 'payment_confirmed' : 'payment_failed',
+        contactPhone: order.customer_phone,
+        contactId: order.contact_id,
+        conversationId: order.conversation_id,
+        order,
+        payment: { status, provider: 'saspay', reference: tx.provider_transaction_id },
+      })
+    } catch (e) {
+      console.error('[Reconcile] payment automations failed', e)
+    }
+  }
   return true
 }
 

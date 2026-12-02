@@ -267,3 +267,53 @@ export async function cancelConversationWaits(conversationId: string) {
     .eq('conversation_id', conversationId)
     .eq('status', 'waiting')
 }
+
+/**
+ * Fires active automations whose trigger matches a business event
+ * (payment_confirmed / payment_failed / order_created...) for one contact.
+ */
+export async function triggerEventAutomations(input: {
+  organizationId: string
+  triggerType: string
+  contactPhone: string
+  contactId?: string | null
+  conversationId?: string | null
+  contactName?: string | null
+  order?: Record<string, any>
+  payment?: Record<string, any>
+}) {
+  const { data: automations } = await supabaseAdmin
+    .from('automations')
+    .select('*')
+    .eq('organization_id', input.organizationId)
+    .eq('is_active', true)
+
+  const matching = (automations ?? []).filter((a: any) => {
+    const trigger = Array.isArray(a.nodes) ? a.nodes.find((n: any) => n.type === 'triggerNode') : null
+    return (trigger?.data?.triggerType || a.trigger_type) === input.triggerType
+  })
+  if (!matching.length || !input.contactPhone) return 0
+
+  let started = 0
+  for (const auto of matching) {
+    const ctx: WorkflowExecutionContext = {
+      automationId: auto.id,
+      organizationId: input.organizationId,
+      conversationId: input.conversationId ?? undefined,
+      contact: { id: input.contactId ?? undefined, phone: input.contactPhone, name: input.contactName ?? undefined },
+      order: input.order,
+      payment: input.payment,
+      variables: {
+        ...(input.order?.total_amount !== undefined ? { amount: input.order.total_amount } : {}),
+        ...(input.order?.id ? { order_id: input.order.id } : {}),
+      },
+      steps: {},
+      logs: [],
+    }
+    const config = await engineConfigFor({ ...ctx, phoneNumberId: auto.phone_number_id ?? undefined })
+    if (!config) continue
+    await startRun(auto, ctx, config, { triggerType: input.triggerType })
+    started++
+  }
+  return started
+}

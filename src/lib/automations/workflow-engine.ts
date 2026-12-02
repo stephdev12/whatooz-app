@@ -8,6 +8,7 @@ import {
   sendCatalogMessage,
 } from '@/lib/whatsapp/meta-api'
 import { BuilderNode, BuilderEdge, WorkflowExecutionContext } from '@/components/automations/builder/types'
+import { SASPAY_BASE_URL } from '@/lib/payments/saspay-api'
 import {
   getGoogleAccessToken,
   parseSpreadsheetId,
@@ -475,7 +476,7 @@ export async function executeActionNode(
 
       // 3. Call REAL Checkout Session API
       console.log(`[Workflow Engine] Creating Payment session: ${numericAmount} XOF for ${recipientPhone}`)
-      const saspayResponse = await fetch('https://api.saspay.me/api/v1/checkout-sessions/', {
+      const saspayResponse = await fetch(`${SASPAY_BASE_URL}/checkout-sessions/`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${apiKey}`,
@@ -512,7 +513,30 @@ export async function executeActionNode(
         throw new Error(`Le service de paiement n'a pas retourné de lien de paiement valide.`)
       }
 
-      // 4. Record transaction in database
+      // 4. Every payment needs an order: it is what credits the merchant wallet
+      //    and fires "Paiement confirmé" automations once SasPay confirms.
+      if (!context.order?.id) {
+        const { data: createdOrder } = await supabaseAdmin
+          .from('orders')
+          .insert({
+            organization_id: context.organizationId,
+            contact_id: context.contact.id || null,
+            conversation_id: context.conversationId || null,
+            customer_phone: recipientPhone || null,
+            total_amount: numericAmount,
+            currency: 'XOF',
+            status: 'PENDING_PAYMENT',
+            payment_status: 'PENDING',
+            payment_provider: 'saspay',
+            saspay_checkout_url: checkoutUrl,
+            metadata: { source: 'automation', automation_id: context.automationId, description, flow: context.flowResponse ?? null },
+          })
+          .select('id, total_amount')
+          .single()
+        if (createdOrder) context.order = { ...(context.order || {}), ...createdOrder }
+      }
+
+      // 5. Record transaction in database
       try {
         await supabaseAdmin.from('payment_transactions').insert({
           organization_id: context.organizationId,
