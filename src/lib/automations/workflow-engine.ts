@@ -8,6 +8,13 @@ import {
   sendCatalogMessage,
 } from '@/lib/whatsapp/meta-api'
 import { BuilderNode, BuilderEdge, WorkflowExecutionContext } from '@/components/automations/builder/types'
+import {
+  getGoogleAccessToken,
+  parseSpreadsheetId,
+  appendRowByHeaders,
+  readRows,
+  updateRowByMatch,
+} from '@/lib/integrations/google'
 
 export interface WorkflowEngineConfig {
   accessToken: string
@@ -907,6 +914,47 @@ export async function executeActionNode(
     }
 
     case 'google_sheets': {
+      // OAuth mode ("Connecter Google"): column mapping by header names
+      if (payload.sheetsConnectionId) {
+        const spreadsheetId = parseSpreadsheetId(payload.sheetsSpreadsheetId || '')
+        const sheet = interpolateVariables(payload.sheetsSheetName || 'Feuille 1', context).trim()
+        if (!spreadsheetId) throw new Error(`Choisissez une feuille Google Sheets pour le nœud ${node.id}`)
+        const token = await getGoogleAccessToken(payload.sheetsConnectionId, context.organizationId)
+
+        const values: Record<string, unknown> = {}
+        if (payload.sheetsAutoMapFlow && context.flowResponse) {
+          // Every Flow answer becomes a column, plus useful context
+          values['Date'] = new Date().toLocaleString('fr-FR', { timeZone: 'Africa/Abidjan' })
+          values['Nom WhatsApp'] = context.contact?.name || ''
+          values['Téléphone'] = context.contact?.phone || ''
+          for (const [k, v] of Object.entries(context.flowResponse)) {
+            if (k === 'flow_token') continue
+            values[k] = typeof v === 'object' ? JSON.stringify(v) : v
+          }
+        }
+        for (const c of (payload.sheetsColumns as Array<{ column: string; value: string }>) || []) {
+          if (c?.column) values[c.column.trim()] = interpolateVariables(String(c.value ?? ''), context)
+        }
+
+        const op = payload.sheetsOperation || 'append_row'
+        if (op === 'read_rows') {
+          const rows = await readRows(token, spreadsheetId, sheet, payload.sheetsLookupColumn
+            ? { column: payload.sheetsLookupColumn, value: interpolateVariables(payload.sheetsLookupValue || '', context) }
+            : undefined)
+          context.variables = { ...(context.variables || {}), sheet_found: rows.length > 0 ? 'oui' : 'non' }
+          return { rows: rows.slice(0, 100), count: rows.length, first: rows[0] ?? null, found: rows.length > 0 }
+        }
+        if (op === 'update_row') {
+          if (!payload.sheetsLookupColumn) throw new Error('Choisissez la colonne de correspondance')
+          return await updateRowByMatch(
+            token, spreadsheetId, sheet, payload.sheetsLookupColumn,
+            interpolateVariables(payload.sheetsLookupValue || '', context), values
+          )
+        }
+        if (!Object.keys(values).length) throw new Error('Aucune colonne à remplir dans le nœud Google Sheets')
+        return await appendRowByHeaders(token, spreadsheetId, sheet, values)
+      }
+
       const operation = payload.sheetsOperation || 'append_row'
       const authMode = payload.sheetsAuthMode || 'webhook_url'
       const spreadsheetId = interpolateVariables(payload.sheetsSpreadsheetId || '', context).trim()

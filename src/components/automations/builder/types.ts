@@ -120,13 +120,20 @@ export interface ActionNodeData extends BaseNodeData {
     telegramParseMode?: 'HTML' | 'Markdown' | 'None'
 
     // Google Sheets Node Options
-    sheetsOperation?: 'append_row' | 'read_rows' | 'clear'
+    sheetsOperation?: 'append_row' | 'read_rows' | 'update_row' | 'clear'
     sheetsAuthMode?: 'api_key_or_token' | 'webhook_url'
     sheetsSpreadsheetId?: string
     sheetsSheetName?: string
     sheetsApiKeyOrToken?: string
     sheetsWebhookUrl?: string
     sheetsRowData?: string // JSON or columns
+    // OAuth mode
+    sheetsConnectionId?: string
+    sheetsSpreadsheetTitle?: string
+    sheetsColumns?: Array<{ column: string; value: string }>
+    sheetsAutoMapFlow?: boolean
+    sheetsLookupColumn?: string
+    sheetsLookupValue?: string
 
     // Google Calendar Node Options
     calendarOperation?: 'create_event' | 'list_events'
