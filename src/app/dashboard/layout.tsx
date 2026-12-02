@@ -10,6 +10,7 @@ import { OrganizationProvider, useOrganization } from '@/hooks/use-organization'
 import { PushNotificationsProvider } from '@/components/layout/push-notifications-provider'
 import { OnboardingFlow } from '@/components/onboarding/onboarding-flow'
 import { cn } from '@/lib/utils'
+import { SubscriptionGate } from '@/components/billing/subscription-gate'
 
 function DashboardShellInner({ children }: { children: React.ReactNode }) {
   const { user, loading: authLoading } = useAuth()
@@ -54,9 +55,12 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
 
       {/* Main Content Area (The "Island") */}
       <div className={cn(
-        "flex flex-1 flex-col overflow-hidden transition-all duration-300 min-w-0 min-h-0 h-full",
+        "relative flex flex-1 flex-col overflow-hidden transition-all duration-300 min-w-0 min-h-0 h-full",
         !isBuilderRoute ? "bg-card md:my-3 md:mr-3 md:rounded-[32px] md:border md:border-border md:shadow-sm" : ""
       )}>
+        {/* Trial countdown / paywall when the trial ended */}
+        <SubscriptionGate compact={isBuilderRoute} />
+
         {/* Unified Header */}
         {!isBuilderRoute && <Header />}
 

@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
+import { getSubscriptionState } from '@/lib/quota'
 import { executeAutomationWorkflow, type WorkflowEngineConfig } from './workflow-engine'
 import type { WorkflowExecutionContext, WorkflowPause } from '@/components/automations/builder/types'
 
@@ -132,6 +133,11 @@ async function resumeWait(
     .eq('id', wait.id)
 
   if (!startNodeIds?.length) return finalizeRun(wait.run_id)
+
+  if ((await getSubscriptionState(wait.organization_id)).locked) {
+    await supabaseAdmin.from('workflow_waits').update({ status: 'cancelled' }).eq('id', wait.id)
+    return finalizeRun(wait.run_id, 'Abonnement inactif : exécution arrêtée')
+  }
 
   const { data: automation } = await supabaseAdmin
     .from('automations')
@@ -287,6 +293,8 @@ export async function triggerEventAutomations(input: {
     .select('*')
     .eq('organization_id', input.organizationId)
     .eq('is_active', true)
+
+  if ((await getSubscriptionState(input.organizationId)).locked) return 0
 
   const matching = (automations ?? []).filter((a: any) => {
     const trigger = Array.isArray(a.nodes) ? a.nodes.find((n: any) => n.type === 'triggerNode') : null

@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { getSubscriptionState } from '@/lib/quota'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { sendTemplateMessage, listTemplates } from '@/lib/whatsapp/meta-api'
 
@@ -402,6 +403,14 @@ export async function executeCampaign(campaignId: string): Promise<DispatchResul
   }
 
   const { organization_id: organizationId, name, message_payload } = campaign
+
+  if ((await getSubscriptionState(organizationId)).locked) {
+    await supabaseAdmin
+      .from('broadcast_campaigns')
+      .update({ status: 'failed', updated_at: new Date().toISOString() })
+      .eq('id', campaignId)
+    throw new Error('Abonnement inactif : choisissez un forfait pour envoyer des campagnes')
+  }
 
   // Update status to sending
   await supabaseAdmin

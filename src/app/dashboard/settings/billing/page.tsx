@@ -1,347 +1,231 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
-import {
-  CreditCard,
-  CheckCircle2,
-  Clock,
-  Loader2,
-  Sparkles,
-  Bot,
-  Zap,
-  Phone,
-  Users,
-  Layers,
-  HelpCircle,
-  ArrowRight
-} from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
+import React, { useCallback, useEffect, useState } from 'react'
+import { Check, Loader2, Sparkles, Lock, ShieldCheck, ChevronDown, MessageCircle } from 'lucide-react'
+import { toast } from 'sonner'
 import { useOrganization } from '@/hooks/use-organization'
-import { format, differenceInDays } from 'date-fns'
-import { fr } from 'date-fns/locale'
-import { PLANS_CONFIG, normalizePlanCode, type PlanCode } from '@/lib/plans'
+import { usePermissions } from '@/hooks/use-permissions'
+import { PLANS_CONFIG, PUBLIC_PLAN_CODES, TRIAL_DAYS, type PlanCode, type PlanDefinition } from '@/lib/plans'
+import { cn } from '@/lib/utils'
+
+type Status = {
+  locked: boolean
+  status: 'trialing' | 'active' | 'expired' | 'canceled'
+  planCode: PlanCode
+  planName: string
+  trialEndsAt?: string | null
+  currentPeriodEnd?: string | null
+  daysLeft: number | null
+}
+
+const fmtDate = (iso?: string | null) =>
+  iso ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : ''
+
+const num = (n: number) => (n >= 9999 ? 'Illimité' : n.toLocaleString('fr-FR'))
+
+/** Comparison rows: [label, value getter] */
+const ROWS: Array<[string, (p: PlanDefinition) => string | boolean]> = [
+  ['Numéros WhatsApp', (p) => num(p.limits.whatsappNumbers)],
+  ['Utilisateurs', (p) => num(p.limits.users)],
+  ['Agents IA', (p) => num(p.limits.aiAgents)],
+  ['Automatisations actives', (p) => num(p.limits.activeAutomations)],
+  ['Boîte de réception partagée', (p) => p.features.inbox],
+  ['Catalogue, commandes & paiements', (p) => p.features.catalogAndOrders],
+  ['Templates & Flows WhatsApp', (p) => p.features.metaTemplatesAndFlows],
+  ['Campagnes de diffusion', (p) => (p.features.campaigns === 'advanced' ? 'Avancées' : p.features.campaigns === 'basic' ? 'Simples' : false)],
+  ['Campagnes programmées', (p) => p.features.scheduledCampaigns],
+  ['Google Sheets, Telegram, API', (p) => (p.features.externalIntegrations === 'multiple' ? 'Illimitées' : p.features.externalIntegrations === 'single' ? '1 intégration' : false)],
+  ['IA avec outils & connexions', (p) => p.features.aiToolsAndConnections],
+  ['Routage multi-modèles IA', (p) => p.features.multiModelRouting],
+  ['Statistiques avancées', (p) => p.features.advancedAnalytics],
+  ['Support prioritaire', (p) => p.features.prioritySupport],
+  ['Account manager & SLA', (p) => p.features.dedicatedManagerSla],
+]
 
 export default function BillingPage() {
   const { activeOrganization } = useOrganization()
-  const [loading, setLoading] = useState(true)
-  const [subscription, setSubscription] = useState<any>(null)
-  const [processing, setProcessing] = useState<string | null>(null)
+  const { isAdmin } = usePermissions()
+  const [status, setStatus] = useState<Status | null>(null)
+  const [processing, setProcessing] = useState<PlanCode | null>(null)
+  const [showCompare, setShowCompare] = useState(false)
 
-  useEffect(() => {
-    if (activeOrganization) {
-      loadBillingData()
+  const load = useCallback(async () => {
+    if (!activeOrganization) return
+    const headers = { 'x-organization-id': activeOrganization.id }
+    // Back from SasPay: confirm the payment server-side right away
+    if (new URLSearchParams(window.location.search).get('status') === 'success') {
+      const r = await fetch('/api/billing/reconcile', { method: 'POST', headers }).then((x) => x.json()).catch(() => null)
+      window.history.replaceState(null, '', window.location.pathname)
+      if (r?.paid) toast.success('Paiement confirmé, votre forfait est actif !')
+      else if (r?.pending) toast.info('Paiement en cours de confirmation…')
     }
+    const s = await fetch('/api/billing/status', { headers, cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
+    setStatus(s)
   }, [activeOrganization])
 
-  const loadBillingData = async () => {
-    try {
-      setLoading(true)
-      const supabase = createClient()
+  useEffect(() => {
+    load()
+  }, [load])
 
-      // Back from SasPay checkout: confirm the payment server-side right away
-      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('status') === 'success') {
-        await fetch('/api/billing/reconcile', {
-          method: 'POST',
-          headers: { 'x-organization-id': activeOrganization!.id },
-        }).catch(() => {})
-        window.history.replaceState(null, '', window.location.pathname)
-      }
-
-      // Load organization subscription with plan relation
-      const { data: subData } = await supabase
-        .from('subscriptions')
-        .select(`
-          *,
-          plan:plans(*)
-        `)
-        .eq('organization_id', activeOrganization!.id)
-        .maybeSingle()
-
-      setSubscription(subData)
-    } catch (error) {
-      console.error('Error loading billing data:', error)
-    } finally {
-      setLoading(false)
+  async function choose(code: PlanCode) {
+    if (code === 'enterprise') {
+      window.open('https://wa.me/?text=' + encodeURIComponent('Bonjour, je souhaite un devis Whatooz Enterprise.'), '_blank')
+      return
     }
-  }
-
-  const handleUpgrade = async (planCode: PlanCode) => {
-    setProcessing(planCode)
+    setProcessing(code)
     try {
       const res = await fetch('/api/checkout/subscription', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-organization-id': activeOrganization!.id },
-        body: JSON.stringify({
-          planId: planCode,
-          organization_id: activeOrganization!.id,
-        }),
+        body: JSON.stringify({ planId: code }),
       })
-
       const data = await res.json()
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Erreur lors de la création de la session de paiement')
-      }
-
-      if (data.checkout_url) {
-        window.location.href = data.checkout_url
-      } else {
-        await loadBillingData()
-        alert('Votre forfait a été mis à jour avec succès.')
-      }
-    } catch (error: any) {
-      console.error(error)
-      alert(error.message || 'Erreur lors du traitement.')
-    } finally {
+      if (!res.ok) throw new Error(data.error || 'Paiement indisponible pour le moment')
+      window.location.href = data.checkout_url
+    } catch (e: any) {
+      toast.error(e.message)
       setProcessing(null)
     }
   }
 
-  if (loading) {
-    return (
-      <div className="flex h-[calc(100vh-4rem)] items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
-  }
-
-  // Calculate Subscription & Trial Status
-  const isTrial = subscription?.status === 'trialing'
-  const trialEnds = subscription?.trial_ends_at ? new Date(subscription.trial_ends_at) : null
-  const daysLeft = trialEnds ? Math.max(0, differenceInDays(trialEnds, new Date())) : 0
-  const isTrialExpired = isTrial && daysLeft <= 0
-
-  const rawPlanName = subscription?.plan?.name || subscription?.plan?.code
-  const currentPlanCode: PlanCode = isTrial
-    ? 'growth'
-    : isTrialExpired
-    ? 'free'
-    : normalizePlanCode(rawPlanName)
-
-  const currentPlanDef = PLANS_CONFIG[currentPlanCode]
-  const displayPlanCards: PlanCode[] = ['free', 'starter', 'growth', 'business']
+  const plans = PUBLIC_PLAN_CODES.map((c) => PLANS_CONFIG[c])
+  const current = status?.status === 'active' ? status.planCode : null
 
   return (
-    <div className="w-full max-w-6xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground font-heading">Abonnement & Facturation</h1>
-        <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-          Une tarification transparente en FCFA conçue pour évoluer avec la croissance de votre entreprise.
-        </p>
+    <div className="mx-auto w-full max-w-6xl">
+      {/* Status */}
+      <div className="rounded-3xl border border-border bg-card p-5 sm:p-6">
+        {!status ? (
+          <div className="h-12 animate-pulse rounded-xl bg-muted/60" />
+        ) : status.locked ? (
+          <StatusLine icon={<Lock className="h-5 w-5 text-[#fe5105]" />} title="Essai terminé" text="Choisissez un forfait pour réactiver vos automatisations. Vos données sont conservées." />
+        ) : status.status === 'trialing' ? (
+          <StatusLine
+            icon={<Sparkles className="h-5 w-5 text-[#fe5105]" />}
+            title={`Essai gratuit · ${status.daysLeft ?? 0} jour${(status.daysLeft ?? 0) > 1 ? 's' : ''} restant${(status.daysLeft ?? 0) > 1 ? 's' : ''}`}
+            text={`Toutes les fonctionnalités Growth jusqu’au ${fmtDate(status.trialEndsAt)}. Aucun prélèvement automatique.`}
+            progress={Math.min(100, Math.max(0, 100 - ((status.daysLeft ?? 0) / TRIAL_DAYS) * 100))}
+          />
+        ) : (
+          <StatusLine
+            icon={<ShieldCheck className="h-5 w-5 text-emerald-500" />}
+            title={`Forfait ${status.planName}`}
+            text={`Actif jusqu’au ${fmtDate(status.currentPeriodEnd)}. Renouvelez à tout moment : les jours restants sont conservés.`}
+          />
+        )}
       </div>
 
-      {/* 1. ÉTAT DU FORFAIT ACTUEL */}
-      <div className="rounded-2xl border border-border bg-card shadow-xs overflow-hidden">
-        <div className="border-b border-border p-6 bg-secondary/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+      <div className="mt-8 text-center">
+        <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">Des forfaits simples, en FCFA</h1>
+        <p className="mt-2 text-sm text-muted-foreground">Paiement mensuel par Wave, Orange Money, MTN MoMo ou carte. Sans engagement.</p>
+      </div>
+
+      {/* Plans */}
+      <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {plans.map((p) => {
+          const isCurrent = current === p.code
+          return (
             <div
-              className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
-                isTrial ? 'bg-amber-100 text-amber-600' : 'bg-primary/10 text-primary'
-              }`}
+              key={p.code}
+              className={cn(
+                'relative flex flex-col rounded-3xl border bg-card p-5 sm:p-6',
+                p.popular ? 'border-[#fe5105] shadow-[0_20px_50px_-30px_rgba(254,81,5,0.6)]' : 'border-border'
+              )}
             >
-              {isTrial ? <Clock className="w-6 h-6" /> : <CreditCard className="w-6 h-6" />}
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-semibold text-foreground">
-                  Forfait {currentPlanDef.name}
-                </h2>
-                {isTrial && (
-                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-600">
-                    Période d&apos;essai gratuit
-                  </span>
+              {p.popular && (
+                <span className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-[#fe5105] px-3 py-1 text-[11px] font-semibold text-white">
+                  Le plus choisi
+                </span>
+              )}
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-bold text-foreground">{p.name}</h3>
+                {isCurrent && <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">Actuel</span>}
+              </div>
+              <p className="mt-1 min-h-[40px] text-xs leading-relaxed text-muted-foreground">{p.tagline}</p>
+              <div className="mt-4 flex items-baseline gap-1">
+                <span className="text-3xl font-extrabold tracking-tight text-foreground">{p.priceDisplay}</span>
+                {typeof p.priceFcfa === 'number' && <span className="text-sm text-muted-foreground">{p.period}</span>}
+              </div>
+              <button
+                onClick={() => choose(p.code)}
+                disabled={!isAdmin || processing !== null}
+                className={cn(
+                  'mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold transition active:scale-[0.98] disabled:opacity-60',
+                  p.popular ? 'bg-[#fe5105] text-white hover:bg-[#e94a04]' : 'border border-border bg-background text-foreground hover:bg-muted'
                 )}
-              </div>
-              <div className="flex items-center gap-3 mt-1 text-sm text-muted-foreground">
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                    subscription?.status === 'active'
-                      ? 'bg-emerald-100 text-emerald-700'
-                      : subscription?.status === 'trialing'
-                      ? 'bg-amber-100 text-amber-700'
-                      : 'bg-red-100 text-red-700'
-                  }`}
-                >
-                  {subscription?.status === 'active'
-                    ? 'Actif'
-                    : subscription?.status === 'trialing'
-                    ? 'En essai'
-                    : 'Expiré'}
-                </span>
-                <span>
-                  {isTrial
-                    ? isTrialExpired
-                      ? 'Votre essai est terminé. Choisissez un forfait ci-dessous pour continuer.'
-                      : `Il vous reste ${daysLeft} jours d'essai gratuit avec les fonctionnalités Growth.`
-                    : subscription?.current_period_end
-                    ? `Renouvellement le ${format(
-                        new Date(subscription.current_period_end),
-                        'dd MMMM yyyy',
-                        { locale: fr }
-                      )}`
-                    : 'Abonnement sans engagement'}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Quotas actuels */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-6 bg-card divide-y sm:divide-y-0 sm:divide-x divide-border">
-          <div className="space-y-1 sm:pr-4">
-            <span className="text-xs text-muted-foreground flex items-center gap-1.5">
-              <Phone className="w-3.5 h-3.5 text-primary" /> Numéros WhatsApp
-            </span>
-            <p className="text-lg font-bold text-foreground">
-              {currentPlanDef.limits.whatsappNumbers} {currentPlanDef.limits.whatsappNumbers > 1 ? 'numéros' : 'numéro'}
-            </p>
-          </div>
-          <div className="space-y-1 sm:px-4 pt-4 sm:pt-0">
-            <span className="text-xs text-muted-foreground flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-primary" /> Membres d&apos;équipe
-            </span>
-            <p className="text-lg font-bold text-foreground">
-              {currentPlanDef.limits.users} {currentPlanDef.limits.users > 1 ? 'utilisateurs' : 'utilisateur'}
-            </p>
-          </div>
-          <div className="space-y-1 sm:px-4 pt-4 sm:pt-0">
-            <span className="text-xs text-muted-foreground flex items-center gap-1.5">
-              <Bot className="w-3.5 h-3.5 text-primary" /> Agents IA
-            </span>
-            <p className="text-lg font-bold text-foreground">
-              {currentPlanDef.limits.aiAgents} {currentPlanDef.limits.aiAgents > 1 ? 'agents' : 'agent'}
-            </p>
-          </div>
-          <div className="space-y-1 sm:pl-4 pt-4 sm:pt-0">
-            <span className="text-xs text-muted-foreground flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-primary" /> Automatisations
-            </span>
-            <p className="text-lg font-bold text-foreground">
-              {currentPlanDef.limits.activeAutomations > 100
-                ? 'Illimitées'
-                : `${currentPlanDef.limits.activeAutomations} actives`}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. TRANSPARENCE DES 3 COÛTS */}
-      <div className="rounded-2xl border border-border p-6 bg-secondary/15 space-y-4">
-        <div className="flex items-center gap-2 text-foreground font-semibold">
-          <HelpCircle className="w-5 h-5 text-primary" />
-          <h3>Comprendre la facturation transparente Whatooz</h3>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-muted-foreground">
-          <div className="p-3.5 rounded-xl bg-card border border-border">
-            <strong className="text-foreground block mb-1">1. Forfait Whatooz</strong>
-            Accès aux fonctionnalités, boîte de réception, automatisations, catalogues et gestion des commandes.
-          </div>
-          <div className="p-3.5 rounded-xl bg-card border border-border">
-            <strong className="text-foreground block mb-1">2. Crédits IA</strong>
-            Consommation réelle des modèles (tokens). Les forfaits Starter, Growth et Business incluent un quota cible affiché dans votre compte.
-          </div>
-          <div className="p-3.5 rounded-xl bg-card border border-border">
-            <strong className="text-foreground block mb-1">3. WhatsApp & Paiements</strong>
-            Frais de conversation officiels Meta et commissions SasPay distincts, sans aucune marge cachée de Whatooz.
-          </div>
-        </div>
-      </div>
-
-      {/* 3. GRILLE DES 4 FORFAITS */}
-      <div>
-        <h3 className="text-lg font-semibold text-foreground mb-4">
-          Choisissez le forfait adapté à votre activité
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-          {displayPlanCards.map((code) => {
-            const plan = PLANS_CONFIG[code]
-            const isCurrent = currentPlanCode === code
-            const isHighlight = plan.popular
-
-            return (
-              <div
-                key={code}
-                className={`rounded-2xl border ${
-                  isCurrent
-                    ? 'border-primary ring-2 ring-primary/20'
-                    : isHighlight
-                    ? 'border-[#fe5105]'
-                    : 'border-border'
-                } bg-card p-5 shadow-xs flex flex-col justify-between relative overflow-hidden`}
               >
-                {isCurrent && (
-                  <div className="absolute top-0 right-0 bg-primary text-primary-foreground text-[10px] font-bold px-2.5 py-0.5 rounded-bl-lg uppercase tracking-wider">
-                    Actuel
-                  </div>
-                )}
-                {!isCurrent && plan.badge && (
-                  <div className="absolute top-0 right-0 bg-secondary text-secondary-foreground text-[10px] font-semibold px-2.5 py-0.5 rounded-bl-lg">
-                    {plan.badge}
-                  </div>
-                )}
+                {processing === p.code && <Loader2 className="h-4 w-4 animate-spin" />}
+                {p.code === 'enterprise' ? (
+                  <><MessageCircle className="h-4 w-4" /> Demander un devis</>
+                ) : isCurrent ? 'Renouveler' : 'Choisir ' + p.name}
+              </button>
+              <ul className="mt-5 space-y-2.5">
+                {p.highlights.slice(0, 7).map((h) => (
+                  <li key={h} className="flex gap-2 text-[13px] leading-snug text-foreground">
+                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                    {h}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        })}
+      </div>
+      {!isAdmin && <p className="mt-4 text-center text-xs text-muted-foreground">Seuls les administrateurs peuvent changer de forfait.</p>}
 
-                <div>
-                  <div className="mb-3">
-                    <h4 className="text-lg font-bold text-foreground">{plan.name}</h4>
-                    <p className="text-xs text-muted-foreground mt-1 line-clamp-2 min-h-[32px]">
-                      {plan.tagline}
-                    </p>
-                    <div className="mt-3 flex items-baseline gap-1">
-                      <span className="text-2xl font-black text-foreground">
-                        {plan.priceDisplay}
-                      </span>
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {plan.period}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Quotas highlights */}
-                  <div className="p-2.5 rounded-lg bg-secondary/40 text-[11.5px] space-y-1 mb-4 border border-border/50">
-                    <div>
-                      <strong>{plan.limits.whatsappNumbers}</strong> WhatsApp •{' '}
-                      <strong>{plan.limits.users}</strong> utilisateurs
-                    </div>
-                    <div>
-                      <strong>{plan.limits.aiAgents}</strong> agents IA •{' '}
-                      <strong>
-                        {plan.limits.activeAutomations > 100
-                          ? 'Automatisations avancées'
-                          : `${plan.limits.activeAutomations} flux actifs`}
-                      </strong>
-                    </div>
-                  </div>
-
-                  {/* Feature checklist */}
-                  <ul className="space-y-2 mb-6 text-xs text-muted-foreground">
-                    {plan.highlights.slice(0, 5).map((item, idx) => (
-                      <li key={idx} className="flex items-start gap-2 text-foreground">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => handleUpgrade(code)}
-                  disabled={isCurrent || processing !== null}
-                  className={`w-full py-2 px-3 rounded-xl font-medium text-xs transition-all flex items-center justify-center gap-1.5 ${
-                    isCurrent
-                      ? 'bg-secondary text-muted-foreground cursor-not-allowed'
-                      : isHighlight
-                      ? 'bg-primary text-primary-foreground hover:brightness-105'
-                      : 'bg-secondary text-foreground hover:bg-secondary/80'
-                  }`}
-                >
-                  {processing === code ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                  {isCurrent ? 'Forfait actuel' : plan.ctaText}
-                </button>
-              </div>
-            )
-          })}
+      {/* Comparison */}
+      <button
+        onClick={() => setShowCompare((v) => !v)}
+        className="mx-auto mt-8 flex items-center gap-1.5 text-sm font-semibold text-foreground"
+      >
+        Comparer toutes les fonctionnalités
+        <ChevronDown className={cn('h-4 w-4 transition', showCompare && 'rotate-180')} />
+      </button>
+      {showCompare && (
+        <div className="mt-4 overflow-x-auto rounded-2xl border border-border">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead className="bg-muted/50">
+              <tr>
+                <th className="sticky left-0 bg-muted/50 px-4 py-3 text-xs font-semibold text-muted-foreground">Fonctionnalité</th>
+                {plans.map((p) => (
+                  <th key={p.code} className="px-4 py-3 text-center text-xs font-semibold text-foreground">{p.name}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {ROWS.map(([label, get]) => (
+                <tr key={label} className="border-t border-border">
+                  <td className="sticky left-0 bg-card px-4 py-3 text-xs text-foreground">{label}</td>
+                  {plans.map((p) => {
+                    const v = get(p)
+                    return (
+                      <td key={p.code} className="px-4 py-3 text-center text-xs">
+                        {v === true ? <Check className="mx-auto h-4 w-4 text-emerald-500" /> : v === false ? <span className="text-muted-foreground">—</span> : <span className="font-medium text-foreground">{v}</span>}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
+      )}
+    </div>
+  )
+}
+
+function StatusLine({ icon, title, text, progress }: { icon: React.ReactNode; title: string; text: string; progress?: number }) {
+  return (
+    <div className="flex items-start gap-4">
+      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-muted">{icon}</div>
+      <div className="min-w-0 flex-1">
+        <p className="text-base font-semibold text-foreground">{title}</p>
+        <p className="mt-0.5 text-sm text-muted-foreground">{text}</p>
+        {progress !== undefined && (
+          <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-[#fe5105]" style={{ width: `${progress}%` }} />
+          </div>
+        )}
       </div>
     </div>
   )

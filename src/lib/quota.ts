@@ -1,6 +1,8 @@
 import { createClient } from '@/lib/supabase/server'
 import { getPlanDefinition, normalizePlanCode, type PlanCode, type PlanDefinition } from '@/lib/plans'
 import { isPlatformAdmin } from '@/lib/admin'
+import { supabaseAdmin } from '@/lib/supabase/admin'
+import { TRIAL_DAYS, TRIAL_PLAN_CODE } from '@/lib/plans'
 
 export type QuotaType =
   | 'agents'
@@ -45,17 +47,22 @@ export async function getOrganizationPlan(organizationId: string): Promise<{
     }
   }
 
-  const { data: subscription } = await supabase
+  const { data: subscription } = await supabaseAdmin
     .from('subscriptions')
     .select('status, trial_ends_at, current_period_end, plans(code, name, max_agents, max_automations, max_messages_per_month)')
     .eq('organization_id', organizationId)
     .maybeSingle()
 
   if (!subscription) {
-    // Si l'organisation n'a pas encore d'abonnement en base, on applique le plan Free
+    // No subscription row (should not happen: created by trigger with the trial).
+    // Grant the trial for 30 days after the organization creation, then lock.
+    const { data: org } = await supabaseAdmin.from('organizations').select('created_at').eq('id', organizationId).maybeSingle()
+    const trialEnd = org?.created_at ? new Date(Date.parse(org.created_at) + TRIAL_DAYS * 86400000) : new Date(0)
+    const inTrial = trialEnd > new Date()
     return {
-      plan: getPlanDefinition('free'),
-      status: 'active',
+      plan: getPlanDefinition(inTrial ? TRIAL_PLAN_CODE : 'free'),
+      status: inTrial ? 'trialing' : 'expired',
+      trialEndsAt: trialEnd.toISOString(),
     }
   }
 
@@ -86,7 +93,7 @@ export async function getOrganizationPlan(organizationId: string): Promise<{
   // pour que l'utilisateur découvre la puissance de la plateforme
   if (status === 'trialing') {
     return {
-      plan: getPlanDefinition('growth'),
+      plan: getPlanDefinition(TRIAL_PLAN_CODE),
       status,
       trialEndsAt: subscription.trial_ends_at,
       currentPeriodEnd: subscription.current_period_end,
@@ -135,9 +142,21 @@ export async function checkQuota(
 
   const { plan, status } = await getOrganizationPlan(organizationId)
 
+  // Trial over and no paid plan: everything is locked until a plan is chosen
+  if (status === 'expired' || status === 'canceled') {
+    return {
+      allowed: false,
+      current: 0,
+      max: 0,
+      planCode: plan.code,
+      planName: plan.name,
+      error: 'Votre essai gratuit est terminé. Choisissez un forfait pour continuer à utiliser Whatooz.',
+    }
+  }
+
   // 1. Vérification des membres d'équipe humains (Utilisateurs)
   if (quotaType === 'agents' || quotaType === 'team_members') {
-    const { count, error } = await supabase
+    const { count, error } = await supabaseAdmin
       .from('organization_members')
       .select('*', { count: 'exact', head: true })
       .eq('organization_id', organizationId)
@@ -165,7 +184,7 @@ export async function checkQuota(
 
   // 2. Vérification des Agents IA
   if (quotaType === 'ai_agents') {
-    const { count, error } = await supabase
+    const { count, error } = await supabaseAdmin
       .from('ai_agents')
       .select('*', { count: 'exact', head: true })
       .eq('organization_id', organizationId)
@@ -193,7 +212,7 @@ export async function checkQuota(
 
   // 3. Vérification des Automatisations ACTIVES
   if (quotaType === 'automations') {
-    const { count, error } = await supabase
+    const { count, error } = await supabaseAdmin
       .from('automations')
       .select('*', { count: 'exact', head: true })
       .eq('organization_id', organizationId)
@@ -264,7 +283,7 @@ export async function checkQuota(
 
   // 7. Vérification des Numéros WhatsApp connectés
   if (quotaType === 'whatsapp_numbers') {
-    const { count, error } = await supabase
+    const { count, error } = await supabaseAdmin
       .from('whatsapp_config')
       .select('*', { count: 'exact', head: true })
       .eq('organization_id', organizationId)
@@ -291,4 +310,31 @@ export async function checkQuota(
   }
 
   return { allowed: true, planCode: plan.code, planName: plan.name }
+}
+
+
+export interface SubscriptionState {
+  locked: boolean
+  status: 'trialing' | 'active' | 'expired' | 'canceled'
+  planCode: PlanCode
+  planName: string
+  trialEndsAt?: string | null
+  currentPeriodEnd?: string | null
+  daysLeft: number | null
+}
+
+/** Whether the organization may use paid features right now (automations, sending, campaigns...). */
+export async function getSubscriptionState(organizationId: string): Promise<SubscriptionState> {
+  const { plan, status, trialEndsAt, currentPeriodEnd } = await getOrganizationPlan(organizationId)
+  const end = status === 'trialing' ? trialEndsAt : currentPeriodEnd
+  const daysLeft = end ? Math.max(0, Math.ceil((Date.parse(end) - Date.now()) / 86400000)) : null
+  return {
+    locked: status === 'expired' || status === 'canceled',
+    status,
+    planCode: plan.code,
+    planName: plan.name,
+    trialEndsAt,
+    currentPeriodEnd,
+    daysLeft,
+  }
 }

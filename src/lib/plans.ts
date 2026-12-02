@@ -55,31 +55,38 @@ export interface PlanDefinition {
   ctaText: string
 }
 
+/** Only free access: a 1-month trial with the Growth features. */
+export const TRIAL_DAYS = 30
+export const TRIAL_PLAN_CODE: PlanCode = 'growth'
+/** Plans shown in pricing grids (no free plan). */
+export const PUBLIC_PLAN_CODES: PlanCode[] = ['starter', 'growth', 'business', 'enterprise']
+
 export const PLANS_CONFIG: Record<PlanCode, PlanDefinition> = {
+  // Not sellable: state of an organization whose 1-month trial ended without a paid plan.
   free: {
     code: 'free',
-    name: 'Free',
-    badge: 'Découverte',
+    name: 'Essai terminé',
+    badge: 'Inactif',
     popular: false,
     priceFcfa: 0,
-    priceDisplay: '0 FCFA',
-    period: '/ mois',
-    tagline: 'Idéal pour tester Whatooz et connecter son activité.',
-    description: 'Une offre gratuite sans engagement pour découvrir la puissance de Whatooz sur WhatsApp.',
-    targetAudience: 'Commerçants débutants et phase de test',
+    priceDisplay: '—',
+    period: '',
+    tagline: 'Votre essai gratuit d’un mois est terminé.',
+    description: 'Choisissez un forfait pour réactiver vos automatisations, campagnes et agents IA.',
+    targetAudience: '',
     limits: {
-      whatsappNumbers: 1,
-      users: 1,
-      aiAgents: 1,
-      activeAutomations: 2,
+      whatsappNumbers: 0,
+      users: 0,
+      aiAgents: 0,
+      activeAutomations: 0,
       aiBudgetFcfa: 0,
       externalIntegrations: 0,
     },
     features: {
       inbox: true,
       contacts: true,
-      catalogAndOrders: true,
-      metaTemplatesAndFlows: true,
+      catalogAndOrders: false,
+      metaTemplatesAndFlows: false,
       basicAnalytics: true,
       advancedAnalytics: false,
       campaigns: 'none',
@@ -88,22 +95,14 @@ export const PLANS_CONFIG: Record<PlanCode, PlanDefinition> = {
       aiToolsAndConnections: false,
       multiModelRouting: false,
       granularAgentPermissions: false,
-      walletWithdrawals: false,
+      walletWithdrawals: true,
       prioritySupport: false,
       dedicatedManagerSla: false,
     },
-    highlights: [
-      '1 numéro WhatsApp & 1 utilisateur',
-      '1 agent IA (quota découverte)',
-      '2 automatisations actives',
-      'Boîte de réception & contacts',
-      'Catalogue produits & commandes',
-      'Templates & Flows Meta officiels',
-      'Statistiques de base',
-      'Pas de campagnes de masse',
-    ],
-    ctaText: 'Commencer gratuitement',
+    highlights: [],
+    ctaText: 'Choisir un forfait',
   },
+
 
   starter: {
     code: 'starter',

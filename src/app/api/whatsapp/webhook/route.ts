@@ -15,6 +15,7 @@ import { SasPayService } from '@/lib/payments/saspay'
 import { AgentAssignmentResolver } from '@/lib/agents/AgentAssignmentResolver'
 import { AgentRuntime } from '@/lib/agents/AgentRuntime'
 import { startRun, resumeFromIncoming } from '@/lib/automations/runtime'
+import { getSubscriptionState } from '@/lib/quota'
 import { WorkflowExecutionContext } from '@/components/automations/builder/types'
 
 export const dynamic = 'force-dynamic'
@@ -475,6 +476,13 @@ export async function POST(request: NextRequest) {
         if (!conversationId || !contactId || isEcho) continue // We don't trigger auto-replies or automations on our own echoed messages
 
                 let automationTriggered = false;
+
+        // Trial over / no paid plan: messages are stored (above) but nothing runs
+        const subState = await getSubscriptionState(organizationId).catch(() => null)
+        if (subState?.locked) {
+          console.log(`[Webhook] Org ${organizationId} subscription inactive: automations & AI skipped`)
+          continue
+        }
 
         // -------------------------------------------------------------
         // 2.bis Resume a workflow waiting for this customer (reply / Flow response)

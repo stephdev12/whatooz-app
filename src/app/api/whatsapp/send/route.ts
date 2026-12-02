@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireOrgMember } from '@/lib/auth/guard'
+import { getSubscriptionState } from '@/lib/quota'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -49,6 +50,13 @@ export async function POST(request: NextRequest) {
   const guard = await requireOrgMember(request, { minRole: 'AGENT' })
   if (!guard.ok) return guard.response
   const organizationId = guard.ctx.orgId
+
+  if ((await getSubscriptionState(organizationId)).locked) {
+    return NextResponse.json(
+      { error: 'Votre essai gratuit est terminé. Choisissez un forfait pour envoyer des messages.', code: 'subscription_inactive' },
+      { status: 402 }
+    )
+  }
 
   const body = await request.json()
   const {
