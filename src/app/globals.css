@@ -1,16 +1,7 @@
-@import url('https://api.fontshare.com/v2/css?f[]=switzer@400,500,600,700,800,900&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
 @import "tailwindcss";
 @import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));
-
-/*
- * Whatooz Design System
- * Accent: #fe5105 (warm orange)
- * Font: Switzer (headings) + Inter (body)
- * Theme: Dark-first premium SaaS
- */
 
 @theme inline {
   --color-background: var(--background);
@@ -18,197 +9,193 @@
   --font-sans: var(--font-body);
   --font-heading: var(--font-display);
   --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
+  --color-card-foreground: var(--foreground);
   --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
+  --color-popover-foreground: var(--foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-brand: var(--brand);
+  --color-bubble-out: var(--bubble-out);
+  --color-bubble-in: var(--bubble-in);
   --radius-sm: 0.5rem;
   --radius-md: 0.625rem;
   --radius-lg: 0.75rem;
   --radius-xl: 1rem;
+  --radius-2xl: 1.25rem;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-float: 0 0 0 1px var(--border), 0 8px 24px -6px rgb(0 0 0 / 0.12), 0 24px 48px -16px rgb(0 0 0 / 0.14);
+  --animate-in-up: in-up 0.35s var(--ease-out) both;
+  --animate-pop: pop 0.24s var(--ease-out) both;
+  --animate-bubble-out: bubble 0.28s var(--ease-out) both;
+  --animate-bubble-in: bubble 0.28s var(--ease-out) both;
 }
 
-/* ── Light Mode ── */
 :root {
-  --font-display: 'Switzer', 'Inter', sans-serif;
-  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Switzer', var(--font-inter), system-ui, sans-serif;
+  --font-body: var(--font-inter), system-ui, sans-serif;
 
-  --background: #f2f2f4; /* Gray like but not too much */
-  --foreground: #111111;
+  --background: #f4f4f2;
   --card: #ffffff;
-  --card-foreground: #111111;
   --popover: #ffffff;
-  --popover-foreground: #111111;
-  --primary: #fe5105;
+  --foreground: #191918;
+  --primary: #191918;
   --primary-foreground: #ffffff;
-  --secondary: #e4e4e7;
-  --secondary-foreground: #18181b;
-  --muted: #f4f4f5;
-  --muted-foreground: #71717a;
-  --accent: #fff2eb;
-  --accent-foreground: #fe5105;
-  --destructive: #dc2626;
-  --border: #e4e4e7; /* Subtle border */
-  --input: #ffffff; /* Forms are white */
-  --ring: #fe5105;
+  --brand: #fe5105;
+  --secondary: #ecebe8;
+  --muted: #f4f4f2;
+  --muted-foreground: #6d6c68;
+  --accent: #fff0e8;
+  --accent-foreground: #c23b00;
+  --destructive: #d3302f;
+  --success: #17804a;
+  --warning: #9a6200;
+  --border: rgb(25 25 24 / 0.09);
+  --input: #f4f4f2;
+  --ring: rgb(254 81 5 / 0.45);
+  --bubble-in: #f1f1ee;
+  --bubble-out: #ffe9dc;
 
-  --sidebar: transparent; /* Sidebar is transparent on the gray background */
-  --sidebar-foreground: #52525b; /* Darker gray for text */
-  --sidebar-border: transparent;
-  --sidebar-accent: #ffffff; /* Active pill background */
-  --sidebar-accent-foreground: #09090b; /* Active text color */
+  --tone-blue: #1f7bf2;
+  --tone-orange: #fe5105;
+  --tone-green: #1fa65a;
+  --tone-rose: #ee4266;
+  --tone-violet: #7a5af8;
+  --tone-amber: #ec9a00;
+  --tone-sky: #0f9fd8;
+  --tone-teal: #0f9d8c;
+  --tone-gray: #6d6c68;
 }
 
-/* ── Dark Mode (default for Whatooz premium feel) ── */
 .dark {
-  --background: #141416; /* Dark gray like but not too much */
-  --foreground: #f4f4f5;
-  --card: #1c1c1f; 
-  --card-foreground: #f4f4f5;
-  --popover: #1c1c1f;
-  --popover-foreground: #f4f4f5;
-  --primary: #fe5105;
-  --primary-foreground: #ffffff;
-  --secondary: #2a2a2d;
-  --secondary-foreground: #f4f4f5;
-  --muted: #2a2a2d;
-  --muted-foreground: #a1a1aa;
-  --accent: #271206;
-  --accent-foreground: #fe5105;
-  --destructive: #ef4444;
-  --border: #2a2a2d;
-  --input: #1c1c1f;
-  --ring: #fe5105;
+  color-scheme: dark;
+  --background: #101010;
+  --card: #191918;
+  --popover: #222221;
+  --foreground: #f3f2ef;
+  --primary: #f3f2ef;
+  --primary-foreground: #191918;
+  --secondary: #2b2b29;
+  --muted: #232322;
+  --muted-foreground: #a3a19b;
+  --accent: #35200f;
+  --accent-foreground: #ff9a63;
+  --destructive: #ff6b66;
+  --success: #4ccb84;
+  --warning: #f0b445;
+  --border: rgb(255 255 255 / 0.09);
+  --input: #2d2d2b;
+  --bubble-in: #2d2d2b;
+  --bubble-out: #45281a;
 
-  --sidebar: transparent;
-  --sidebar-foreground: #a1a1aa;
-  --sidebar-border: transparent;
-  --sidebar-accent: #27272a; /* Active pill background in dark mode */
-  --sidebar-accent-foreground: #f4f4f5;
+  --tone-blue: #5a9dff;
+  --tone-orange: #ff7a3d;
+  --tone-green: #45c57f;
+  --tone-rose: #ff6f8d;
+  --tone-violet: #9a83ff;
+  --tone-amber: #f8b73e;
+  --tone-sky: #48bdef;
+  --tone-teal: #3fc4b2;
+  --tone-gray: #a3a19b;
 }
 
-/* ── Base ── */
-* {
-  box-sizing: border-box;
-  border-color: var(--border);
+@layer base {
+  .tone-blue { color: var(--tone-blue); }
+  .tone-orange { color: var(--tone-orange); }
+  .tone-green { color: var(--tone-green); }
+  .tone-rose { color: var(--tone-rose); }
+  .tone-violet { color: var(--tone-violet); }
+  .tone-amber { color: var(--tone-amber); }
+  .tone-sky { color: var(--tone-sky); }
+  .tone-teal { color: var(--tone-teal); }
+  .tone-gray { color: var(--tone-gray); }
+
+  * { border-color: var(--border); }
+
+  html { -webkit-tap-highlight-color: transparent; }
+
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+  }
+
+  button, [role='button'], summary, select, label[for] { cursor: pointer; }
+  :disabled { cursor: default; }
+
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+  ::selection { background: rgb(254 81 5 / 0.18); }
+
+  * { scrollbar-width: thin; scrollbar-color: color-mix(in oklab, var(--foreground) 16%, transparent) transparent; }
+
+  /* iOS zooms into fields under 16px */
+  @media (pointer: coarse) {
+    input, textarea, select { font-size: 16px !important; }
+  }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-body);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+/* ── Motion ─────────────────────────────────────────────── */
+/* Anything pressable answers the finger at once */
+@utility press {
+  transition: transform 0.14s var(--ease-out), background-color 0.14s, color 0.14s, opacity 0.14s, box-shadow 0.14s;
+  &:active:not(:disabled) { transform: scale(0.97); }
 }
 
-h1, h2, h3, h4, h5, h6 {
-  font-family: var(--font-display);
-  font-weight: 700;
-  letter-spacing: -0.025em;
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
 }
 
-/* ── Scrollbar ── */
-::-webkit-scrollbar { width: 4px; height: 4px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #e0e0e0; border-radius: 10px; }
-::-webkit-scrollbar-thumb:hover { background: #ccc; }
-
-.dark ::-webkit-scrollbar-thumb { background: #3f3f46; }
-.dark ::-webkit-scrollbar-thumb:hover { background: #52525b; }
-
-::selection {
-  background: rgba(254, 81, 5, 0.15);
+/* Rows appear one after the other, only on first paint */
+@utility stagger {
+  & > * { animation: in-up 0.35s var(--ease-out) both; }
+  & > :nth-child(2) { animation-delay: 35ms; }
+  & > :nth-child(3) { animation-delay: 70ms; }
+  & > :nth-child(4) { animation-delay: 105ms; }
+  & > :nth-child(5) { animation-delay: 140ms; }
+  & > :nth-child(6) { animation-delay: 175ms; }
+  & > :nth-child(n + 7) { animation-delay: 210ms; }
 }
 
-/* ── WhatsApp chat bubble styles ── */
-.wa-bubble-sent {
-  background: #dcf8c6;
-  border-radius: 0.75rem 0.75rem 0 0.75rem;
+@keyframes in-up { from { opacity: 0; transform: translateY(8px); } }
+@keyframes pop { from { opacity: 0; transform: scale(0.96); } }
+@keyframes bubble { from { opacity: 0; transform: translateY(14px) scale(0.97); } }
+@keyframes shimmer { to { background-position: -200% 0; } }
+
+@utility skeleton {
+  background: linear-gradient(90deg, var(--muted) 30%, var(--secondary) 50%, var(--muted) 70%) 0 0 / 200% 100%;
+  animation: shimmer 1.4s linear infinite;
 }
 
-.dark .wa-bubble-sent {
-  background: #005c4b;
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-property: opacity, color, background-color !important;
+    scroll-behavior: auto !important;
+  }
 }
-
-.wa-bubble-received {
-  background: var(--card);
-  border-radius: 0.75rem 0.75rem 0.75rem 0;
-}
-
-/* ── Clean Background (Whatooz Design System - Minimalist) ── */
-.bg-noisy-canvas {
-  background-color: var(--background);
-}
-
-.dark .bg-noisy-canvas {
-  background-color: var(--background);
-}
-
-.dot-grid-canvas {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.12) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-:root:not(.dark) .dot-grid-canvas {
-  background-image: radial-gradient(rgba(0, 0, 0, 0.08) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-/* ── Zebra Striped Vertical Bars (Quixotic & Seva Kogaev Charts) ── */
-.bg-striped-bar-idle,
-.bg-quixotic-bar-idle {
-  background-color: #ccebe2;
-  background-image: repeating-linear-gradient(
-    -45deg,
-    #98d5c4,
-    #98d5c4 2.5px,
-    transparent 2.5px,
-    transparent 7px
-  );
-}
-
-.dark .bg-striped-bar-idle,
-.dark .bg-quixotic-bar-idle {
-  background-color: #12382e;
-  background-image: repeating-linear-gradient(
-    -45deg,
-    #1d594a,
-    #1d594a 2.5px,
-    transparent 2.5px,
-    transparent 7px
-  );
-}
-
-.bg-striped-bar-peak,
-.bg-quixotic-bar-peak {
-  background-color: #007a5f;
-  box-shadow: 0 8px 20px -4px rgba(0, 122, 95, 0.4);
-}
-
-.dark .bg-striped-bar-peak,
-.dark .bg-quixotic-bar-peak {
-  background-color: #00a884;
-  box-shadow: 0 8px 20px -4px rgba(0, 168, 132, 0.5);
-}
-
-.bg-striped-bar-orange {
-  background-color: #fe5105;
-  box-shadow: 0 4px 14px 0 rgba(254, 81, 5, 0.35);
-}
-

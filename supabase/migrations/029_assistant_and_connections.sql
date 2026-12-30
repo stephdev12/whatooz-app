@@ -140,3 +140,6 @@ RETURNS VOID LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
 $$;
 REVOKE EXECUTE ON FUNCTION increment_automation_executions(UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION increment_automation_executions(UUID) TO service_role;
+
+-- Automations: changes to a live automation wait here until they are published
+ALTER TABLE automations ADD COLUMN IF NOT EXISTS draft jsonb;

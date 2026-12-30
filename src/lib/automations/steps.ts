@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import type { BuilderEdge, BuilderNode, TriggerType } from '@/components/automations/builder/types'
+import { arrange } from './blocks'
 
 /**
  * Short written form of an automation, for AI connections: a trigger and a list of steps.
@@ -21,7 +22,7 @@ export const StepSchema = z.object({
     'message', 'modele', 'formulaire', 'lien_paiement', 'catalogue', 'ajouter_etiquette', 'retirer_etiquette',
     'assistant_ia', 'assigner', 'requete_http', 'condition', 'delai', 'attendre_reponse',
   ]),
-  texte: z.string().optional().describe('message, formulaire, lien_paiement, catalogue : texte envoyé. assistant_ia : consigne. Variables : {{ contact.name }}, {{ message.text }}, {{ order.total }}, {{ variables.NOM }}, {{ flow.response.CHAMP }}'),
+  texte: z.string().optional().describe('message, formulaire, lien_paiement, catalogue : texte envoyé. assistant_ia : consigne. Variables : {{ contact.first_name }}, {{ contact.name }}, {{ message.text }}, {{ order.total }}, {{ variables.NOM }}, {{ flow.response.CHAMP }}'),
   modele: z.string().optional().describe('modele : nom exact du modèle approuvé'),
   langue: z.string().optional().describe('modele : code langue, fr par défaut'),
   variables: z.array(z.string()).optional().describe('modele : valeurs de {{1}}, {{2}}… dans l’ordre'),
@@ -43,22 +44,6 @@ export const StepSchema = z.object({
 })
 export type Step = z.infer<typeof StepSchema>
 
-const LABELS: Record<Step['action'], string> = {
-  message: 'Envoyer un message',
-  modele: 'Envoyer un modèle',
-  formulaire: 'Envoyer un formulaire',
-  lien_paiement: 'Lien de paiement',
-  catalogue: 'Envoyer le catalogue',
-  ajouter_etiquette: 'Ajouter une étiquette',
-  retirer_etiquette: 'Retirer une étiquette',
-  assistant_ia: 'Réponse de l’assistant',
-  assigner: 'Confier à un membre',
-  requete_http: 'Requête HTTP',
-  condition: 'Si / Sinon',
-  delai: 'Patienter',
-  attendre_reponse: 'Attendre la réponse',
-}
-
 const REQUIRED: Partial<Record<Step['action'], (keyof Step)[]>> = {
   message: ['texte'],
   modele: ['modele'],
@@ -73,10 +58,9 @@ const REQUIRED: Partial<Record<Step['action'], (keyof Step)[]>> = {
 }
 
 function nodeOf(s: Step): Pick<BuilderNode, 'type' | 'data'> {
-  const label = LABELS[s.action]
   const action = (actionType: string, actionPayload: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
     type: 'actionNode' as const,
-    data: { label, actionType, actionPayload, ...extra },
+    data: { actionType, actionPayload, ...extra },
   })
   switch (s.action) {
     case 'message':
@@ -110,16 +94,13 @@ function nodeOf(s: Step): Pick<BuilderNode, 'type' | 'data'> {
     case 'requete_http':
       return action('http_request', { method: s.methode || 'POST', url: s.url, authType: 'none', contentType: 'json', body: s.corps ?? '', queryParams: [], headersList: [] })
     case 'condition':
-      return { type: 'conditionNode', data: { label, conditionField: s.champ, conditionType: s.operateur, conditionValue: s.valeur ?? '' } }
+      return { type: 'conditionNode', data: { conditionField: s.champ, conditionType: s.operateur, conditionValue: s.valeur ?? '' } }
     case 'delai':
-      return { type: 'delayNode', data: { label, delayMinutes: s.minutes } }
+      return { type: 'delayNode', data: { delayMinutes: s.minutes } }
     case 'attendre_reponse':
-      return { type: 'waitNode', data: { label, waitFor: 'reply', timeoutMinutes: s.minutes ?? 1440, saveAs: s.enregistrer_sous || 'reponse' } }
+      return { type: 'waitNode', data: { waitFor: 'reply', timeoutMinutes: s.minutes ?? 1440, saveAs: s.enregistrer_sous || 'reponse' } }
   }
 }
-
-const GAP_X = 220
-const GAP_Y = 170
 
 export function buildGraph(trigger: { type: string; valeur?: string }, steps: Step[]) {
   const triggerType = TRIGGERS[trigger.type]
@@ -139,14 +120,14 @@ export function buildGraph(trigger: { type: string; valeur?: string }, steps: St
   const ids = steps.map(() => randomUUID())
   const triggerId = randomUUID()
   const edges: BuilderEdge[] = [{ id: randomUUID(), source: triggerId, target: ids[0], type: 'flow' }]
-  const place = new Map<number, { x: number; y: number }>()
+  const placed = new Set<number>()
 
   const targetOf = (name: string | undefined, fallback: number | null) =>
     name === 'fin' ? null : name ? byId.get(name)! : fallback
 
-  const lay = (index: number, x: number, y: number) => {
-    if (place.has(index)) return
-    place.set(index, { x, y })
+  const connect = (index: number) => {
+    if (placed.has(index)) return
+    placed.add(index)
     const s = steps[index]
     const branches = s.action === 'condition' || s.action === 'attendre_reponse' || s.action === 'formulaire'
     const main = targetOf(s.suite, index + 1 < steps.length ? index + 1 : null)
@@ -154,21 +135,21 @@ export function buildGraph(trigger: { type: string; valeur?: string }, steps: St
     const handle = s.action === 'condition' ? ['true', 'false'] : branches ? ['next', 'timeout'] : [null, null]
     if (main !== null) {
       edges.push({ id: randomUUID(), source: ids[index], sourceHandle: handle[0], target: ids[main], type: 'flow' })
-      lay(main, x + GAP_X, y)
+      connect(main)
     }
     if (other !== null) {
       edges.push({ id: randomUUID(), source: ids[index], sourceHandle: handle[1], target: ids[other], type: 'flow' })
-      lay(other, x + GAP_X, y + GAP_Y)
+      connect(other)
     }
   }
-  lay(0, GAP_X, 0)
+  connect(0)
 
-  const unreachable = steps.filter((_, i) => !place.has(i)).map((s) => s.id)
+  const unreachable = steps.filter((_, i) => !placed.has(i)).map((s) => s.id)
   if (unreachable.length) throw new Error(`Étapes jamais atteintes : ${unreachable.join(', ')}. Reliez-les avec "suite" ou "sinon".`)
 
   const nodes: BuilderNode[] = [
-    { id: triggerId, type: 'triggerNode', position: { x: 0, y: 0 }, data: { label: 'Déclencheur', triggerType, triggerValue: trigger.valeur ?? '' } as any },
-    ...steps.map((s, i) => ({ id: ids[i], position: place.get(i)!, ...nodeOf(s) }) as BuilderNode),
+    { id: triggerId, type: 'triggerNode', position: { x: 0, y: 0 }, data: { triggerType, triggerValue: trigger.valeur ?? '' } as any },
+    ...steps.map((s, i) => ({ id: ids[i], position: { x: 0, y: 0 }, ...nodeOf(s) }) as BuilderNode),
   ]
-  return { nodes, edges, triggerType, triggerValue: trigger.valeur ?? '' }
+  return { nodes: arrange(nodes, edges), edges, triggerType, triggerValue: trigger.valeur ?? '' }
 }

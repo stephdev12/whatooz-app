@@ -5,6 +5,7 @@ import { markAsTyping, sendTextMessage } from '@/lib/whatsapp/meta-api'
 import { recordOutbound } from '@/lib/whatsapp/outbound'
 import { rateLimit } from '@/lib/rate-limit'
 import { generateAnswer } from './assistant'
+import { readHistory } from './history'
 import { getAssistantSettings, HUMAN_TAKEOVER_MS, isOutsideHours, resolveModelAccess } from './settings'
 
 export interface AutoReplyInput {
@@ -38,32 +39,26 @@ export async function replyWithAssistant(input: AutoReplyInput): Promise<AutoRep
   if (!access) return { sent: false, reason: 'Assistant sans clé ou sans modèle' }
 
   const readState = async () => {
-    const [{ data: conv }, { data: recent }] = await Promise.all([
+    const [{ data: conv }, turns] = await Promise.all([
       supabaseAdmin
         .from('conversations')
         .select('contact_name, assistant_paused_until')
         .eq('id', conversationId)
         .eq('organization_id', organizationId)
         .maybeSingle(),
-      supabaseAdmin
-        .from('messages')
-        .select('id, direction, content_text, message_type')
-        .eq('conversation_id', conversationId)
-        .order('created_at', { ascending: false })
-        .limit(20),
+      readHistory(conversationId),
     ])
-    return { conv, recent: recent ?? [] }
+    return { conv, ...turns }
   }
 
   const before = await readState()
   const paused = before.conv?.assistant_paused_until && Date.parse(before.conv.assistant_paused_until) > Date.now()
   if (!before.conv || paused) return { sent: false, reason: 'Conversation prise en charge par l’équipe' }
-  const lastInbound = before.recent.find((m) => m.direction === 'inbound')?.id
 
   if (!input.force) await new Promise((r) => setTimeout(r, GROUPING_MS))
-  const { conv, recent } = await readState()
+  const { conv, history, lastInboundId } = await readState()
   // A newer message arrived: its own turn will answer everything
-  if (recent.find((m) => m.direction === 'inbound')?.id !== lastInbound) return { sent: false, reason: 'Message plus récent' }
+  if (lastInboundId !== before.lastInboundId) return { sent: false, reason: 'Message plus récent' }
   if (!(await rateLimit(`assistant:${conversationId}`, MAX_PER_HOUR, 3600))) {
     return { sent: false, reason: 'Trop de réponses en une heure dans cette conversation' }
   }
@@ -74,11 +69,6 @@ export async function replyWithAssistant(input: AutoReplyInput): Promise<AutoRep
   const phoneNumberId = config.phone_number_id as string
   await markAsTyping({ phoneNumberId, accessToken, to: input.customerPhone }).catch(() => undefined)
 
-  const history = recent
-    .reverse()
-    .filter((m) => m.content_text)
-    .map((m) => ({ role: m.direction === 'inbound' ? ('user' as const) : ('assistant' as const), text: m.content_text as string }))
-  while (history.length && history[0].role !== 'user') history.shift()
   if (!history.length) return { sent: false, reason: 'Aucun message du client' }
 
   let answer

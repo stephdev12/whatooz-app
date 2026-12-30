@@ -12,6 +12,10 @@ import { createOrderPayment } from '@/lib/payments/order-payment'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { recordOutbound } from '@/lib/whatsapp/outbound'
 import { replyWithAssistant } from '@/lib/ai/auto-reply'
+import { resolveTemplate } from '@/lib/campaigns/send'
+import { buildTemplateComponents, missingFields, renderTemplate, type Filling } from '@/lib/templates/fill'
+import { eventSlot, notionId, notionProperties } from '@/lib/integrations/shapes'
+import { paymentAmount, productIds, titleOf } from './blocks'
 import {
   getGoogleAccessToken,
   parseSpreadsheetId,
@@ -47,6 +51,7 @@ export function interpolateVariables(text: string, context: WorkflowExecutionCon
 
     // 1. Direct helpers
     if (trimmed === 'contact.name') return context.contact?.name || ''
+    if (trimmed === 'contact.first_name') return context.contact?.name?.trim().split(/\s+/)[0] || ''
     if (trimmed === 'contact.phone') return context.contact?.phone || ''
     if (trimmed === 'contact.id') return context.contact?.id || ''
     if (trimmed === 'message.text') return context.message?.text || ''
@@ -137,6 +142,14 @@ export function interpolateVariables(text: string, context: WorkflowExecutionCon
   })
 }
 
+/** What a payment link must collect: what the step says, else the order, else the form. */
+export function resolveAmount(data: any, context: WorkflowExecutionContext): number {
+  const asked = interpolateVariables(String(paymentAmount(data) ?? ''), context)
+  const raw = asked.trim() || context.order?.total_amount || context.order?.total || context.flowResponse?.montant || context.flowResponse?.amount || context.variables?.amount || ''
+  // "12 500 FCFA", "12.500" and "12500" are the same amount; FCFA has no cents
+  return parseFloat(String(raw).replace(/[^\d.,-]/g, '').replace(/[.,](?=\d{3}(\D|$))/g, '').replace(',', '.'))
+}
+
 /**
  * Evaluate condition node against execution context.
  */
@@ -157,8 +170,13 @@ export function evaluateCondition(node: BuilderNode, context: WorkflowExecutionC
   } else if (field.startsWith('flow.response.') && context.flowResponse) {
     const key = field.replace('flow.response.', '')
     actualValue = context.flowResponse[key] ?? ''
-  } else if (field === 'tag' && context.contact?.tags) {
-    actualValue = context.contact.tags.join(',')
+  } else if (field === 'tag') {
+    const has = (context.contact?.tags ?? []).some((t) => t.trim().toLowerCase() === expectedValue.toLowerCase())
+    if (['equals', 'contains'].includes(operator)) return has
+    if (['not_equals', 'not_contains'].includes(operator)) return !has
+    actualValue = (context.contact?.tags ?? []).join(',')
+  } else if (field === 'contact.first_name' || field === 'amount' || field === 'order.total') {
+    actualValue = interpolateVariables(`{{ ${field} }}`, context)
   } else {
     // Nested path traversal in context
     const parts = field.split('.')
@@ -224,12 +242,10 @@ export async function executeActionNode(
   ]
 
   if (whatsappActions.includes(actionType) && !recipientPhone) {
-    throw new Error(`Aucun numéro de téléphone destinataire fourni pour le nœud WhatsApp ${node.id}`)
+    throw new Error('Numéro du client inconnu')
   }
 
-  console.log(`[Workflow Engine] Executing node "${data.label || node.id}" (Type: ${actionType}) for ${recipientPhone}`)
-
-  switch (actionType) {
+    switch (actionType) {
     case 'send_message': {
       const rawText = payload.text || data.text || ''
       const text = interpolateVariables(rawText, context)
@@ -260,60 +276,34 @@ export async function executeActionNode(
       const languageCode = payload.language_code || payload.languageCode || data.actionLanguage || 'fr'
 
       if (!templateName) {
-        throw new Error(`Nom de template manquant pour le nœud ${node.id}`)
+        throw new Error('Choisissez un modèle')
       }
 
-      // Build components / variable replacements
-      let components: Array<Record<string, unknown>> | undefined
-
-      if (payload.components && Array.isArray(payload.components)) {
-        components = payload.components
-      } else {
-        const bodyVariables: string[] = []
-        const mapping = payload.templateVariablesMapping || data.templateVariablesMapping
-
-        if (mapping && typeof mapping === 'object') {
-          const keys = Object.keys(mapping).sort((a, b) => parseInt(a) - parseInt(b))
-          for (const k of keys) {
-            const rawVal = mapping[k]
-            bodyVariables.push(interpolateVariables(rawVal, context))
-          }
-        } else if (Array.isArray(payload.body_variables)) {
-          for (const v of payload.body_variables) {
-            bodyVariables.push(interpolateVariables(v, context))
-          }
-        }
-
-        const headerImageUrl = payload.header_image_url || payload.headerImageUrl
-        const resolvedHeaderImage = headerImageUrl ? interpolateVariables(headerImageUrl, context) : undefined
-
-        const comps: Array<Record<string, unknown>> = []
-        if (resolvedHeaderImage) {
-          comps.push({
-            type: 'header',
-            parameters: [{ type: 'image', image: { link: resolvedHeaderImage } }],
-          })
-        }
-        if (bodyVariables.length > 0) {
-          comps.push({
-            type: 'body',
-            parameters: bodyVariables.map((text) => ({ type: 'text', text })),
-          })
-        }
-        if (comps.length > 0) components = comps
-      }
+      const sheet = await resolveTemplate(context.organizationId, { templateName, languageCode }, config.wabaId ?? null, config.accessToken)
+      const person = { id: context.contact.id, name: context.contact.name, phone: recipientPhone }
+      const filling: Filling = {}
+      // Blanks filled in the builder, or the numbered values of older automations
+      for (const [key, f] of Object.entries((payload.filling ?? {}) as Filling)) if (f) filling[key] = { ...f, customText: interpolateVariables(f.customText ?? '', context) }
+      const mapping = payload.templateVariablesMapping || data.templateVariablesMapping || {}
+      const numbered: [string, string][] = Array.isArray(payload.body_variables) ? payload.body_variables.map((v: string, i: number) => [String(i + 1), v]) : Object.entries(mapping)
+      for (const [n, v] of numbered) filling[`body_${n}`] ??= { customText: interpolateVariables(String(v), context) }
+      const image = interpolateVariables(payload.header_image_url || payload.headerImageUrl || '', context)
+      if (image) filling.header_media_url ??= { customText: image }
+      const missing = missingFields(sheet.components, filling)
+      if (missing.length) throw new Error(`Modèle incomplet : ${missing.map((f) => f.label).join(', ')}`)
+      const components = Array.isArray(payload.components) ? payload.components : buildTemplateComponents(sheet.components, filling, person, '')
 
       const res = await sendTemplateMessage({
         phoneNumberId: config.phoneNumberId,
         accessToken: config.accessToken,
         to: recipientPhone,
         templateName,
-        languageCode,
+        languageCode: sheet.language,
         components,
       })
 
       try {
-        await logOutboundMessage(context, `[Modèle: ${templateName}]`, 'template', res.messageId)
+        await logOutboundMessage(context, renderTemplate(sheet.components, components, templateName.replace(/_/g, ' ')), 'template', res.messageId)
       } catch (err) {
         console.error('[Workflow Engine] Failed to log outbound template in DB:', err)
       }
@@ -327,7 +317,7 @@ export async function executeActionNode(
       const bodyText = interpolateVariables(payload.body_text || payload.bodyText || data.ctaMessage || 'Veuillez remplir ce formulaire', context)
 
       if (!flowId) {
-        throw new Error(`ID de flow manquant pour le nœud ${node.id}`)
+        throw new Error('Choisissez un formulaire')
       }
 
       // The builder stores the local flow id (uuid); Meta expects meta_flow_id. Accept both.
@@ -359,7 +349,7 @@ export async function executeActionNode(
       })
 
       try {
-        await logOutboundMessage(context, `[Flow WhatsApp: ${flowCta}]`, 'interactive', res.messageId)
+        await logOutboundMessage(context, bodyText, 'flow', res.messageId)
       } catch (err) {
         console.error('[Workflow Engine] Failed to log outbound flow in DB:', err)
       }
@@ -367,62 +357,24 @@ export async function executeActionNode(
       return { ...res, flowToken }
     }
 
-    case 'send_product': {
-      const catalogId = payload.catalogId || data.catalogId
-      const productRetailerId = payload.productRetailerId || data.productRetailerId
-      const bodyText = interpolateVariables(payload.text || data.text || 'Découvrez notre produit', context)
-
-      if (!catalogId || !productRetailerId) {
-        throw new Error(`Catalogue ou référence produit manquante pour le nœud ${node.id}`)
-      }
-
-      const res = await sendProductMessage({
-        phoneNumberId: config.phoneNumberId,
-        accessToken: config.accessToken,
-        to: recipientPhone,
-        catalogId,
-        productRetailerId,
-        bodyText,
-      })
-
-      try {
-        await logOutboundMessage(context, `[Produit: ${productRetailerId}]`, 'interactive', res.messageId)
-      } catch (err) {
-        console.error('[Workflow Engine] Failed to log outbound product in DB:', err)
-      }
-
-      return res
-    }
-
+    case 'send_product':
     case 'send_product_list':
     case 'send_product_carousel': {
       const catalogId = payload.catalogId || data.catalogId
-      const productRetailerIds = Array.isArray(payload.productRetailerIds)
-        ? payload.productRetailerIds
-        : (payload.productRetailerIds || '').split(',').map((s: string) => s.trim()).filter(Boolean)
-      const bodyText = interpolateVariables(payload.text || data.text || 'Découvrez notre sélection', context)
-
-      if (!catalogId || productRetailerIds.length === 0) {
-        throw new Error(`Catalogue ou liste de produits manquante pour le nœud ${node.id}`)
-      }
-
-      const sections = [
-        {
-          title: 'Produits',
-          product_items: productRetailerIds.map((id: string) => ({ product_retailer_id: id })),
-        },
-      ]
-
-      const res = await sendProductListMessage({
-        phoneNumberId: config.phoneNumberId,
-        accessToken: config.accessToken,
-        to: recipientPhone,
-        catalogId,
-        headerText: 'Catalogue',
-        bodyText,
-        sections,
-      })
-
+      const ids = productIds(data)
+      if (!catalogId || !ids.length) throw new Error('Choisissez au moins un produit du catalogue')
+      const bodyText = interpolateVariables(payload.text || data.text || '', context)
+      const common = { phoneNumberId: config.phoneNumberId, accessToken: config.accessToken, to: recipientPhone, catalogId }
+      const res =
+        ids.length === 1
+          ? await sendProductMessage({ ...common, productRetailerId: ids[0], bodyText: bodyText || undefined })
+          : await sendProductListMessage({
+              ...common,
+              headerText: 'Nos articles',
+              bodyText: bodyText || 'Voici notre sélection.',
+              sections: [{ title: 'Articles', product_items: ids.slice(0, 30).map((id) => ({ product_retailer_id: id })) }],
+            })
+      await logOutboundMessage(context, bodyText || `${ids.length} article${ids.length > 1 ? 's' : ''}`, 'product', res.messageId).catch((err) => console.error('[Workflow Engine] log failed', err))
       return res
     }
 
@@ -437,27 +389,15 @@ export async function executeActionNode(
         bodyText,
         thumbnailProductRetailerId,
       })
+      await logOutboundMessage(context, bodyText, 'text', res.messageId).catch((err) => console.error('[Workflow Engine] log failed', err))
 
       return res
     }
 
     case 'create_saspay_payment': {
-      // 1. Resolve amount (fixed or variable)
-      let rawAmount = payload.amount || payload.paymentAmount || data.paymentAmount
-      if (!rawAmount && context.order?.total_amount) {
-        rawAmount = context.order.total_amount
-      } else if (!rawAmount && context.order?.total) {
-        rawAmount = context.order.total
-      } else if (!rawAmount && context.flowResponse?.amount) {
-        rawAmount = context.flowResponse.amount
-      } else if (!rawAmount && context.flowResponse?.montant) {
-        rawAmount = context.flowResponse.montant
-      } else if (!rawAmount && context.variables?.amount) {
-        rawAmount = context.variables.amount
-      }
-      
-      const resolvedAmountStr = interpolateVariables(String(rawAmount || '1000'), context).trim()
-      const numericAmount = Math.max(100, Math.round(parseFloat(resolvedAmountStr) || 1000))
+      // The amount is never guessed: without one the step stops
+      const numericAmount = Math.round(resolveAmount(data, context))
+      if (!(numericAmount >= 100)) throw new Error('Montant du paiement introuvable ou inférieur à 100 FCFA')
 
       // Crucial: Set amount in variables immediately so subsequent expressions in description & message have it!
       if (!context.variables) context.variables = {}
@@ -657,7 +597,7 @@ export async function executeActionNode(
       const method = payload.method || data.method || 'POST'
       const rawUrl = payload.url || data.url
       if (!rawUrl) {
-        throw new Error(`URL HTTP manquante pour le nœud ${node.id}`)
+        throw new Error('Indiquez l’adresse à appeler')
       }
 
       let url = interpolateVariables(rawUrl, context)
@@ -783,18 +723,18 @@ export async function executeActionNode(
     }
 
     case 'telegram_message': {
-      const botToken = interpolateVariables(payload.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || '', context).trim()
+      const botToken = interpolateVariables(payload.telegramBotToken || '', context).trim()
       const rawChatId = interpolateVariables(payload.telegramChatId || '', context).trim()
       const operation = payload.telegramOperation || 'send_message'
 
       if (!botToken) {
         throw new Error(
-          `Token Telegram Bot manquant pour le nœud ${node.id}. Renseignez votre token de bot obtenu via @BotFather sur Telegram.`
+          'Ajoutez la clé de votre bot Telegram'
         )
       }
       if (!rawChatId) {
         throw new Error(
-          `ID de chat Telegram manquant pour le nœud ${node.id}. Renseignez l'identifiant du chat, groupe ou canal destinataire (ex: -100123456789 ou votre ID personnel via @userinfobot).`
+          'Indiquez la discussion Telegram'
         )
       }
 
@@ -859,7 +799,7 @@ export async function executeActionNode(
         const parseMode = payload.telegramParseMode && payload.telegramParseMode !== 'None' ? payload.telegramParseMode : undefined
 
         if (!photoUrl) {
-          throw new Error(`URL de la photo manquante pour le nœud Telegram ${node.id}`)
+          throw new Error('Indiquez la photo à envoyer')
         }
 
         let res = await fetch(`${baseUrl}/sendPhoto`, {
@@ -898,7 +838,7 @@ export async function executeActionNode(
         const caption = interpolateVariables(payload.telegramCaption || '', context)
 
         if (!docUrl) {
-          throw new Error(`URL du document manquante pour le nœud Telegram ${node.id}`)
+          throw new Error('Indiquez le document à envoyer')
         }
 
         const res = await fetch(`${baseUrl}/sendDocument`, {
@@ -926,7 +866,7 @@ export async function executeActionNode(
       if (payload.sheetsConnectionId) {
         const spreadsheetId = parseSpreadsheetId(payload.sheetsSpreadsheetId || '')
         const sheet = interpolateVariables(payload.sheetsSheetName || 'Feuille 1', context).trim()
-        if (!spreadsheetId) throw new Error(`Choisissez une feuille Google Sheets pour le nœud ${node.id}`)
+        if (!spreadsheetId) throw new Error('Choisissez une feuille Google Sheets')
         const token = await getGoogleAccessToken(payload.sheetsConnectionId, context.organizationId)
 
         const values: Record<string, unknown> = {}
@@ -959,7 +899,7 @@ export async function executeActionNode(
             interpolateVariables(payload.sheetsLookupValue || '', context), values
           )
         }
-        if (!Object.keys(values).length) throw new Error('Aucune colonne à remplir dans le nœud Google Sheets')
+        if (!Object.keys(values).length) throw new Error('Aucune colonne à remplir dans la feuille')
         return await appendRowByHeaders(token, spreadsheetId, sheet, values)
       }
 
@@ -971,7 +911,7 @@ export async function executeActionNode(
       if (authMode === 'webhook_url') {
         const webhookUrl = interpolateVariables(payload.sheetsWebhookUrl || '', context).trim()
         if (!webhookUrl) {
-          throw new Error(`URL Webhook Google Apps Script manquante pour le nœud ${node.id}`)
+          throw new Error('Choisissez une feuille Google Sheets')
         }
 
         const rawData = payload.sheetsRowData || '{}'
@@ -1009,12 +949,12 @@ export async function executeActionNode(
         }
       } else {
         // Direct Google Sheets API v4
-        const token = interpolateVariables(payload.sheetsApiKeyOrToken || process.env.GOOGLE_SHEETS_TOKEN || '', context).trim()
+        const token = interpolateVariables(payload.sheetsApiKeyOrToken || '', context).trim()
         if (!token) {
-          throw new Error(`Token d'accès Google Sheets manquant pour le nœud ${node.id}`)
+          throw new Error('Connectez un compte Google')
         }
         if (!spreadsheetId) {
-          throw new Error(`ID du tableur Google Spreadsheet manquant pour le nœud ${node.id}`)
+          throw new Error('Choisissez une feuille Google Sheets')
         }
 
         const range = sheetName || 'A1'
@@ -1080,10 +1020,10 @@ export async function executeActionNode(
     }
 
     case 'google_calendar': {
-      const token = interpolateVariables(payload.calendarAuthToken || process.env.GOOGLE_CALENDAR_TOKEN || '', context).trim()
-      if (!token) {
-        throw new Error(`Token d'accès Google Calendar manquant pour le nœud ${node.id}`)
-      }
+      const token = payload.calendarConnectionId
+        ? await getGoogleAccessToken(payload.calendarConnectionId, context.organizationId)
+        : interpolateVariables(payload.calendarAuthToken || '', context).trim()
+      if (!token) throw new Error('Connectez un compte Google pour créer le rendez-vous')
 
       const calendarId = interpolateVariables(payload.calendarId || 'primary', context).trim()
       const operation = payload.calendarOperation || 'create_event'
@@ -1096,14 +1036,12 @@ export async function executeActionNode(
         const endTimeRaw = interpolateVariables(payload.calendarEndTime || '', context).trim()
         const attendeeEmail = interpolateVariables(payload.calendarAttendeeEmail || '', context).trim()
 
-        const startDateTime = startTimeRaw ? new Date(startTimeRaw).toISOString() : new Date(Date.now() + 3600000).toISOString()
-        const endDateTime = endTimeRaw ? new Date(endTimeRaw).toISOString() : new Date(Date.now() + 7200000).toISOString()
+        const slot = eventSlot(startTimeRaw, endTimeRaw, Number(payload.calendarMinutes) || 60, payload.calendarTimeZone || 'Africa/Douala')
 
         const eventPayload: any = {
           summary,
           description,
-          start: { dateTime: startDateTime },
-          end: { dateTime: endDateTime },
+          ...slot,
         }
 
         if (attendeeEmail) {
@@ -1143,9 +1081,9 @@ export async function executeActionNode(
     }
 
     case 'notion': {
-      const apiKey = interpolateVariables(payload.notionApiKey || process.env.NOTION_API_KEY || '', context).trim()
+      const apiKey = interpolateVariables(payload.notionApiKey || '', context).trim()
       if (!apiKey) {
-        throw new Error(`Clé API Notion manquante pour le nœud ${node.id}`)
+        throw new Error('Ajoutez la clé Notion')
       }
 
       const operation = payload.notionOperation || 'create_page'
@@ -1156,29 +1094,20 @@ export async function executeActionNode(
       }
 
       if (operation === 'create_page') {
-        const databaseId = interpolateVariables(payload.notionDatabaseId || '', context).trim()
+        const databaseId = notionId(interpolateVariables(payload.notionDatabaseId || '', context))
         const pageTitle = interpolateVariables(payload.notionPageTitle || `Lead: ${context.contact.name || context.contact.phone}`, context)
-        const rawProps = payload.notionPropertiesJson || '{}'
-        const interpolatedProps = interpolateVariables(rawProps, context)
-
-        let customProperties: Record<string, any> = {}
+        if (!databaseId) throw new Error('Indiquez la base Notion')
+        const schemaRes = await fetch(`https://api.notion.com/v1/databases/${encodeURIComponent(databaseId)}`, { headers })
+        const schema: any = await schemaRes.json()
+        if (!schemaRes.ok) throw new Error(`Notion : ${schema.message || 'base inaccessible, partagez-la avec votre intégration'}`)
+        const values: Record<string, string> = {}
+        for (const c of (payload.notionColumns ?? []) as { column: string; value: string }[]) if (c?.column) values[c.column.trim()] = interpolateVariables(String(c.value ?? ''), context)
         try {
-          customProperties = JSON.parse(interpolatedProps)
-        } catch {}
-
-        const pagePayload: any = {
-          parent: databaseId ? { database_id: databaseId } : undefined,
-          properties: {
-            Name: {
-              title: [{ text: { content: pageTitle } }],
-            },
-            ...customProperties,
-          },
+          for (const [k, v] of Object.entries(JSON.parse(interpolateVariables(payload.notionPropertiesJson || '{}', context)))) if (typeof v !== 'object') values[k] ??= String(v)
+        } catch {
+          // Older free text that is not JSON: ignored
         }
-
-        if (!databaseId) {
-          throw new Error(`Database ID Notion manquant pour créer une page`)
-        }
+        const pagePayload = { parent: { database_id: databaseId }, properties: notionProperties(schema.properties ?? {}, pageTitle, values) }
 
         const res = await fetch('https://api.notion.com/v1/pages', {
           method: 'POST',
@@ -1281,7 +1210,7 @@ export async function executeAutomationWorkflow(
   },
   context: WorkflowExecutionContext,
   config: WorkflowEngineConfig,
-  options: { startNodeIds?: string[] } = {}
+  options: { startNodeIds?: string[]; act?: typeof executeActionNode; simulated?: boolean } = {}
 ): Promise<WorkflowExecutionContext> {
   const nodes = automation.nodes || []
   if (!context.pauses) context.pauses = []
@@ -1377,7 +1306,7 @@ export async function executeAutomationWorkflow(
     // Execute according to node type
     if (node.type === 'actionNode') {
       try {
-        const output = await executeActionNode(node, context, config)
+        const output = await (options.act ?? executeActionNode)(node, context, config)
         context.steps[node.id] = output
         context.logs.push({
           nodeId: node.id,
@@ -1451,7 +1380,9 @@ export async function executeAutomationWorkflow(
       })
 
       const { next } = targetsOf(node.id)
-      if (delaySeconds > 20) {
+      if (options.simulated) {
+        for (const id of next) queue.push({ nodeId: id })
+      } else if (delaySeconds > 20) {
         // Durable delay: resumed by the scheduler (no serverless timeouts)
         context.pauses.push({
           kind: 'delay',
@@ -1485,6 +1416,8 @@ export async function executeAutomationWorkflow(
       })
     }
   }
+
+  if (options.simulated) return context
 
   // Update automation execution counter
   try {

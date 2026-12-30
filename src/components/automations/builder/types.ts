@@ -5,8 +5,6 @@ export type BuilderNodeType = 'triggerNode' | 'actionNode' | 'conditionNode' | '
 export type TriggerType =
   | 'keyword'
   | 'first_message'
-  | 'new_contact'
-  | 'menu_click'
   | 'flow_completed'
   | 'order_created'
   | 'payment_confirmed'
@@ -46,9 +44,8 @@ export type ConditionOperator =
   | 'not_empty'
 
 export interface BaseNodeData extends Record<string, unknown> {
-  label: string
-  executionStatus?: 'idle' | 'running' | 'success' | 'error'
-  executionError?: string
+  /** Name chosen by the person, when there is one */
+  label?: string
 }
 
 export interface TriggerNodeData extends BaseNodeData {

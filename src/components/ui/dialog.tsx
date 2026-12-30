@@ -1,136 +1,106 @@
 'use client'
 
 import * as React from 'react'
-import { Dialog as BaseDialog } from '@base-ui/react/dialog'
+import { Dialog as Base } from '@base-ui/react/dialog'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { buttonClass } from './button'
 
-export const Dialog = BaseDialog.Root
+const backdrop = 'fixed inset-0 z-50 bg-black/25 transition-opacity duration-250 data-ending-style:opacity-0 data-ending-style:duration-150 data-starting-style:opacity-0 dark:bg-black/55'
 
-export const DialogTrigger = BaseDialog.Trigger
+const Close = ({ className }: { className?: string }) => (
+  <Base.Close aria-label="Fermer" className={buttonClass('ghost', 'icon-sm', cn('bg-secondary/60', className))}>
+    <X className="size-4" />
+  </Base.Close>
+)
 
-export const DialogPortal = BaseDialog.Portal
-
-export const DialogClose = BaseDialog.Close
-
-export interface DialogPopupProps
-  extends React.ComponentPropsWithoutRef<typeof BaseDialog.Popup> {
-  showCloseButton?: boolean
+interface Props {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  title: React.ReactNode
+  description?: React.ReactNode
+  children?: React.ReactNode
+  footer?: React.ReactNode
+  className?: string
 }
 
-export const DialogBackdrop = React.forwardRef<
-  React.ComponentRef<typeof BaseDialog.Backdrop>,
-  React.ComponentPropsWithoutRef<typeof BaseDialog.Backdrop>
->(({ className, ...props }, ref) => (
-  <BaseDialog.Backdrop
-    ref={ref}
-    data-slot="dialog-backdrop"
-    className={cn(
-      'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs transition-opacity duration-200 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0',
-      className
-    )}
-    {...props}
-  />
-))
-DialogBackdrop.displayName = 'DialogBackdrop'
-
-export const DialogPopup = React.forwardRef<
-  React.ComponentRef<typeof BaseDialog.Popup>,
-  DialogPopupProps
->(({ className, children, showCloseButton = true, ...props }, ref) => (
-  <DialogPortal>
-    <DialogBackdrop />
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
-      <BaseDialog.Popup
-        ref={ref}
-        data-slot="dialog-popup"
-        className={cn(
-          'relative w-full max-w-lg rounded-2xl border border-border bg-card text-card-foreground shadow-2xl transition-all duration-200 outline-none flex flex-col max-h-[90vh] overflow-hidden data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0',
-          className
-        )}
-        {...props}
-      >
-        {children}
-        {showCloseButton && (
-          <BaseDialog.Close
-            data-slot="dialog-close"
-            className="absolute right-4 top-4 rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            aria-label="Fermer"
-          >
-            <X className="size-4" />
-          </BaseDialog.Close>
-        )}
-      </BaseDialog.Popup>
+const Head = ({ title, description }: Pick<Props, 'title' | 'description'>) => (
+  <div className="flex items-start justify-between gap-4 px-5 pb-1 pt-5">
+    <div>
+      <Base.Title className="font-heading text-[17px] font-semibold tracking-tight">{title}</Base.Title>
+      {description && <Base.Description className="mt-1 text-[13.5px] leading-relaxed text-muted-foreground">{description}</Base.Description>}
     </div>
-  </DialogPortal>
-))
-DialogPopup.displayName = 'DialogPopup'
+    <Close className="-mr-1.5 -mt-1" />
+  </div>
+)
 
-export const DialogHeader = React.forwardRef<
-  HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
-  <div
-    ref={ref}
-    data-slot="dialog-header"
-    className={cn('flex flex-col gap-1.5 p-5 sm:p-6 pb-2', className)}
-    {...props}
-  />
-))
-DialogHeader.displayName = 'DialogHeader'
+/** Centred on a computer, rises from the bottom on a phone. */
+export function Dialog({ open, onOpenChange, title, description, children, footer, className }: Props) {
+  return (
+    <Base.Root open={open} onOpenChange={onOpenChange}>
+      <Base.Portal>
+        <Base.Backdrop className={backdrop} />
+        <Base.Popup
+          className={cn(
+            'fixed z-50 flex max-h-[min(86dvh,760px)] w-full flex-col overflow-hidden bg-popover shadow-float outline-none',
+            'left-1/2 top-1/2 max-w-md -translate-x-1/2 -translate-y-1/2 rounded-3xl transition-[opacity,transform] duration-250 ease-out data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:duration-150 data-starting-style:scale-[0.96] data-starting-style:opacity-0',
+            'max-sm:inset-x-0 max-sm:bottom-0 max-sm:left-0 max-sm:top-auto max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none max-sm:pb-[env(safe-area-inset-bottom)] max-sm:duration-400 max-sm:ease-drawer max-sm:data-ending-style:translate-y-full max-sm:data-ending-style:scale-100 max-sm:data-ending-style:opacity-100 max-sm:data-ending-style:duration-250 max-sm:data-starting-style:translate-y-full max-sm:data-starting-style:scale-100 max-sm:data-starting-style:opacity-100',
+            className
+          )}
+        >
+          <Head title={title} description={description} />
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
+          {footer && <div className="flex justify-end gap-2 px-5 pb-5 pt-1">{footer}</div>}
+        </Base.Popup>
+      </Base.Portal>
+    </Base.Root>
+  )
+}
 
-export const DialogTitle = React.forwardRef<
-  React.ComponentRef<typeof BaseDialog.Title>,
-  React.ComponentPropsWithoutRef<typeof BaseDialog.Title>
->(({ className, ...props }, ref) => (
-  <BaseDialog.Title
-    ref={ref}
-    data-slot="dialog-title"
-    className={cn('text-lg font-semibold tracking-tight text-foreground', className)}
-    {...props}
-  />
-))
-DialogTitle.displayName = 'DialogTitle'
+/** Slides from the right on a computer, from the bottom on a phone. */
+export function Sheet({ open, onOpenChange, title, description, children, footer, className }: Props) {
+  return (
+    <Base.Root open={open} onOpenChange={onOpenChange}>
+      <Base.Portal>
+        <Base.Backdrop className={backdrop} />
+        <Base.Popup
+          className={cn(
+            'fixed z-50 flex flex-col overflow-hidden bg-popover shadow-float outline-none transition-transform duration-400 ease-drawer data-ending-style:duration-250',
+            'inset-y-3 right-3 w-[min(440px,calc(100vw-24px))] rounded-3xl data-ending-style:translate-x-[calc(100%+16px)] data-starting-style:translate-x-[calc(100%+16px)]',
+            'max-sm:inset-x-0 max-sm:bottom-0 max-sm:top-auto max-sm:max-h-[90dvh] max-sm:w-full max-sm:rounded-b-none max-sm:pb-[env(safe-area-inset-bottom)] max-sm:data-ending-style:translate-x-0 max-sm:data-ending-style:translate-y-full max-sm:data-starting-style:translate-x-0 max-sm:data-starting-style:translate-y-full',
+            className
+          )}
+        >
+          <Head title={title} description={description} />
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
+          {footer && <div className="flex justify-end gap-2 border-t px-5 py-4">{footer}</div>}
+        </Base.Popup>
+      </Base.Portal>
+    </Base.Root>
+  )
+}
 
-export const DialogDescription = React.forwardRef<
-  React.ComponentRef<typeof BaseDialog.Description>,
-  React.ComponentPropsWithoutRef<typeof BaseDialog.Description>
->(({ className, ...props }, ref) => (
-  <BaseDialog.Description
-    ref={ref}
-    data-slot="dialog-description"
-    className={cn('text-xs sm:text-sm text-muted-foreground leading-relaxed', className)}
-    {...props}
-  />
-))
-DialogDescription.displayName = 'DialogDescription'
-
-export const DialogPanel = React.forwardRef<
-  HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
-  <div
-    ref={ref}
-    data-slot="dialog-panel"
-    className={cn('flex-1 overflow-y-auto p-5 sm:p-6 py-2', className)}
-    {...props}
-  />
-))
-DialogPanel.displayName = 'DialogPanel'
-
-export const DialogFooter = React.forwardRef<
-  HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement> & { variant?: 'default' | 'bare' }
->(({ className, variant = 'default', ...props }, ref) => (
-  <div
-    ref={ref}
-    data-slot="dialog-footer"
-    className={cn(
-      'flex items-center justify-end gap-2 p-4 sm:p-6 pt-3',
-      variant === 'default' && 'border-t border-border bg-muted/20',
-      className
-    )}
-    {...props}
-  />
-))
-DialogFooter.displayName = 'DialogFooter'
+/** Question before something that cannot be undone. */
+export function Confirm({
+  open, onOpenChange, title, description, action, onConfirm, loading,
+}: Omit<Props, 'children' | 'footer' | 'className'> & { action: string; onConfirm: () => void; loading?: boolean }) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      description={description}
+      className="max-w-sm"
+      footer={
+        <>
+          <button type="button" className={buttonClass('secondary')} onClick={() => onOpenChange(false)}>
+            Annuler
+          </button>
+          <button type="button" disabled={loading} className={buttonClass('destructive')} onClick={onConfirm}>
+            {action}
+          </button>
+        </>
+      }
+    />
+  )
+}

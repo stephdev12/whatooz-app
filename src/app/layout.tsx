@@ -1,9 +1,20 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import './globals.css'
-import '@/styles/bencho.css'
-import '@/styles/chat-ui.css'
+import { Inter } from 'next/font/google'
 import { ThemeProvider } from '@/components/theme-provider'
 import { Toaster } from 'sonner'
+
+const inter = Inter({ subsets: ['latin', 'latin-ext'], variable: '--font-inter', display: 'swap' })
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#f4f4f2' },
+    { media: '(prefers-color-scheme: dark)', color: '#101010' },
+  ],
+}
 
 export const metadata: Metadata = {
   title: 'Whatooz — Automatisation WhatsApp en Afrique',
@@ -41,32 +52,29 @@ export const metadata: Metadata = {
   }
 }
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="fr" suppressHydrationWarning>
+    <html lang="fr" className={inter.variable} suppressHydrationWarning>
       <head>
-        <link
-          href="https://api.fontshare.com/v2/css?f[]=switzer@400,500,600,700,800,900&display=swap"
-          rel="stylesheet"
-        />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
-          rel="stylesheet"
-        />
+        <link rel="preconnect" href="https://api.fontshare.com" crossOrigin="" />
+        <link href="https://api.fontshare.com/v2/css?f[]=switzer@500,600,700&display=swap" rel="stylesheet" />
       </head>
       <body className="min-h-dvh bg-background text-foreground antialiased" suppressHydrationWarning>
-        <ThemeProvider
-          attribute="class"
-          defaultTheme="dark"
-          enableSystem
-          disableTransitionOnChange
-        >
+        <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
           {children}
-          <Toaster position="top-center" richColors closeButton theme="system" />
+          <Toaster
+            position="top-center"
+            toastOptions={{
+              unstyled: true,
+              classNames: {
+                toast: 'mx-auto flex w-fit max-w-[min(420px,calc(100vw-32px))] items-start gap-2.5 rounded-2xl bg-popover px-4 py-3 text-[14px] font-medium text-foreground shadow-float [&_[data-icon]]:mt-px',
+                description: 'mt-0.5 text-[13px] font-normal text-muted-foreground',
+                success: '[&_[data-icon]]:text-success',
+                error: '[&_[data-icon]]:text-destructive',
+                actionButton: 'press ml-2 rounded-full bg-secondary px-3 py-1 text-[13px]',
+              },
+            }}
+          />
         </ThemeProvider>
       </body>
     </html>

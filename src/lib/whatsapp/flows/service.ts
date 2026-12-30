@@ -75,7 +75,7 @@ export function screensFromSimple(screens: SimpleScreen[]): VisualScreen[] {
           label: f.label,
           ...(name && { name, required: f.required ?? true }),
           ...(f.help && { helper_text: f.help }),
-          ...(f.options && { options: f.options.map((title, k) => ({ id: `${k + 1}_${slug(title) || 'option'}`, title: title.slice(0, 30) })) }),
+          ...(f.options && { options: [...new Set(f.options.map((o) => o.trim().slice(0, 30)))].map((title) => ({ id: title, title })) }),
         }
       }),
       { id: `c_${i}_footer`, type: 'Footer' as const, label: screen.button || (i === screens.length - 1 ? 'Envoyer' : 'Continuer') },

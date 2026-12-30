@@ -34,6 +34,7 @@ async function runAutomations(stored: StoredMessage, m: InboundMessage) {
     .select('*')
     .eq('organization_id', organizationId)
     .eq('is_active', true)
+    .order('created_at')
   if (!automations?.length) return false
 
   const config: any = await getWhatsAppConfig({
@@ -44,7 +45,12 @@ async function runAutomations(stored: StoredMessage, m: InboundMessage) {
   if (!config?.access_token_encrypted) return false
   const accessToken = decrypt(config.access_token_encrypted)
 
-  for (const auto of automations) {
+  // A word that matches wins over "any message"
+  const anyMessage = (a: any) => {
+    const t = Array.isArray(a.nodes) ? a.nodes.find((n: any) => n.type === 'triggerNode')?.data : null
+    return (t?.triggerType || a.trigger_type) === 'keyword' && !(t?.triggerValue ?? a.trigger_value)?.trim()
+  }
+  for (const auto of [...automations.filter((a) => !anyMessage(a)), ...automations.filter(anyMessage)]) {
     if (auto.phone_number_id && auto.phone_number_id !== phoneNumberId) continue
     const trigger = Array.isArray(auto.nodes) ? auto.nodes.find((n: any) => n.type === 'triggerNode')?.data : null
     const type = trigger?.triggerType || auto.trigger_type || 'keyword'

@@ -37,12 +37,12 @@ export function verifyState(state: string): { orgId: string; userId: string; ret
   return data
 }
 
-export function googleAuthUrl(state: string) {
+export function googleAuthUrl(state: string, calendar = false) {
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID || '',
     redirect_uri: googleRedirectUri(),
     response_type: 'code',
-    scope: GOOGLE_SCOPES.join(' '),
+    scope: [...GOOGLE_SCOPES, ...(calendar ? ['https://www.googleapis.com/auth/calendar.events'] : [])].join(' '),
     access_type: 'offline',
     prompt: 'consent', // always returns a refresh_token
     include_granted_scopes: 'true',

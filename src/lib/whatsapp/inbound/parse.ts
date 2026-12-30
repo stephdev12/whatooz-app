@@ -23,7 +23,7 @@ function flattenFields(data: unknown, prefix = ''): string[] {
   return Object.entries(data).flatMap(([key, value]) => {
     if (key === 'flow_token' || key.startsWith('__')) return []
     if (value && typeof value === 'object' && !Array.isArray(value)) return flattenFields(value, `${prefix}${key}.`)
-    return [`- **${prefix}${key}**: ${value}`]
+    return [`${prefix}${key} : ${Array.isArray(value) ? value.join(', ') : value}`]
   })
 }
 
@@ -49,7 +49,7 @@ export function parseInboundMessage(msg: any, value: any, field: string): Inboun
       flowResponse = { raw: nfm.response_json }
     }
     flowToken = (flowResponse?.flow_token as string) || null
-    text = `📋 **[Formulaire Flow complété]**\\n${flattenFields(flowResponse).join('\\n') || nfm.body || 'Aucune donnée visible'}`
+    text = `Formulaire rempli\n${flattenFields(flowResponse).join('\n') || nfm.body || ''}`.trim()
   } else {
     switch (msg.type) {
       case 'text':
@@ -65,13 +65,13 @@ export function parseInboundMessage(msg: any, value: any, field: string): Inboun
         text = `📍 ${msg.location?.latitude}, ${msg.location?.longitude}`
         break
       case 'contacts':
-        text = '👤 Contact partagé'
+        text = `Contact partagé : ${msg.contacts?.map((c: any) => c.name?.formatted_name).filter(Boolean).join(', ') || 'sans nom'}`
         break
       case 'reaction':
         text = msg.reaction?.emoji ?? '👍'
         break
       case 'order':
-        text = `🛒 Nouvelle commande (Catalogue: ${msg.order?.catalog_id || 'Inconnu'})`
+        text = `Nouvelle commande : ${(msg.order?.product_items ?? []).reduce((n: number, i: any) => n + (parseInt(i.quantity) || 1), 0)} article(s)${msg.order?.text ? `\n${msg.order.text}` : ''}`
         break
       default:
         text = `[${msg.type}]`

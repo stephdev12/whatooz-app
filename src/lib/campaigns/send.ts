@@ -3,7 +3,8 @@ import { getSubscriptionState } from '@/lib/quota'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { sendTemplateMessage, listTemplates } from '@/lib/whatsapp/meta-api'
-import { buildComponentsForContact } from './template-components'
+import { buildTemplateComponents, renderTemplate } from '@/lib/templates/fill'
+import { compileTemplate } from '@/lib/templates/compiler'
 
 export interface DispatchResult {
   campaignId: string
@@ -73,14 +74,15 @@ export async function resolveRecipients(campaign: {
   }
 }
 
-async function resolveTemplate(organizationId: string, payload: any, wabaId: string | null, accessToken: string) {
+/** Meta's description of a template: from our copy first, from Meta otherwise. */
+export async function resolveTemplate(organizationId: string, payload: any, wabaId: string | null, accessToken: string) {
   const name = payload.templateName || payload.templateId
   let language = payload.templateLanguage || payload.languageCode
   let components: any[] = Array.isArray(payload.templateComponents) ? payload.templateComponents : []
   if (!language || !components.length) {
     const { data: row } = await supabaseAdmin
       .from('whatsapp_templates')
-      .select('language, compiled_payload')
+      .select('language, compiled_payload, definition_json')
       .eq('organization_id', organizationId)
       .eq('name', name)
       .limit(1)
@@ -88,6 +90,7 @@ async function resolveTemplate(organizationId: string, payload: any, wabaId: str
     const compiled = row?.compiled_payload as any
     language ||= row?.language
     if (!components.length) components = Array.isArray(compiled) ? compiled : compiled?.components ?? []
+    if (!components.length && row?.definition_json?.body) components = compileTemplate(row.definition_json).components
   }
   if (!components.length && wabaId) {
     const found: any = (await listTemplates({ wabaId, accessToken }).catch(() => [])).find((t: any) => t.name === name)
@@ -191,8 +194,16 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
   let failed = done.size - sent
   let lastError = ''
 
+  try {
+    // A missing image or document would fail for everyone: say it once, before sending
+    buildTemplateComponents(template.components, mapping, everyone[0], org?.name || '')
+  } catch (e: any) {
+    return abort(e.message)
+  }
+
   const deliver = async (contact: Recipient) => {
-    const components = buildComponentsForContact(template.components, mapping, contact, org?.name || 'Whatooz')
+    const components = buildTemplateComponents(template.components, mapping, contact, org?.name || '')
+    const text = renderTemplate(template.components, components, `Modèle ${template.name}`)
     const send = (languageCode: string) =>
       sendTemplateMessage({
         phoneNumberId: config.phone_number_id,
@@ -218,7 +229,7 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
       failed++
       error = lastError = e?.message || 'Refus de Meta'
     }
-    const conversationId = await conversationFor(organizationId, config.phone_number_id, contact, `[Campagne] ${campaign.name}`)
+    const conversationId = await conversationFor(organizationId, config.phone_number_id, contact, text.slice(0, 200))
     if (!conversationId) return
     await supabaseAdmin.from('messages').insert({
       conversation_id: conversationId,
@@ -228,7 +239,7 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
       phone_number_id: config.phone_number_id,
       direction: 'outbound',
       message_type: 'template',
-      content_text: `[Campagne: ${campaign.name}] Template: ${template.name}`,
+      content_text: text,
       status: error ? 'failed' : 'sent',
       error_message: error,
       wamid,

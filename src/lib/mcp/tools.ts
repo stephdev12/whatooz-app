@@ -3,6 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkQuota, getSubscriptionState } from '@/lib/quota'
 import type { OrgRole } from '@/lib/auth/guard'
 import { getActivity, getSituation } from '@/lib/analytics'
+import { updateAutomation } from '@/lib/automations/service'
 import { buildGraph, StepSchema, TRIGGERS } from '@/lib/automations/steps'
 import { createCampaign, withLiveStats } from '@/lib/campaigns/create'
 import { DEFAULT_TIMEZONE, isValidTimezone } from '@/lib/campaigns/schedule'
@@ -107,6 +108,7 @@ async function saveAutomation(
     action_payload: {},
     nodes: graph.nodes,
     edges: graph.edges,
+    draft: null,
     updated_at: new Date().toISOString(),
     ...(args.activer !== undefined || !existingId ? { is_active: args.activer ?? false } : {}),
   }
@@ -380,20 +382,8 @@ export const TOOLS: McpTool[] = [
     minRole: 'MANAGER',
     input: { automatisation_id: id('de l’automatisation'), active: z.boolean() },
     run: async (a, c) => {
-      if (a.active) {
-        await requireActivePlan(c)
-        const quota = await checkQuota(c.organizationId, 'automations')
-        if (!quota.allowed) throw new Error(quota.error)
-      }
-      const { data } = await supabaseAdmin
-        .from('automations')
-        .update({ is_active: a.active, updated_at: new Date().toISOString() })
-        .eq('id', a.automatisation_id)
-        .eq('organization_id', c.organizationId)
-        .select('id, name, is_active')
-        .maybeSingle()
-      if (!data) throw new Error('Automatisation introuvable')
-      return data
+      const { id, name, is_active } = await updateAutomation(c.organizationId, a.automatisation_id, { active: a.active })
+      return { id, name, is_active }
     },
   }),
   tool({

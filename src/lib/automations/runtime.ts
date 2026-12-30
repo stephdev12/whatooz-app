@@ -70,6 +70,21 @@ async function finalizeRun(runId: string, failed?: string) {
 
 const hasFailure = (ctx: WorkflowExecutionContext) => ctx.logs.find((l) => l.status === 'failed')?.error
 
+/** What steps may ask about: the customer's tags, the order's real amount. */
+async function complete(context: WorkflowExecutionContext) {
+  const [{ data: tags }, { data: order }] = await Promise.all([
+    context.contact.id && !context.contact.tags
+      ? supabaseAdmin.from('contact_tags').select('tags(name)').eq('contact_id', context.contact.id)
+      : Promise.resolve({ data: null }),
+    context.order?.id && context.order.total_amount === undefined
+      ? supabaseAdmin.from('orders').select('id, total_amount, currency, status').eq('id', context.order.id).eq('organization_id', context.organizationId).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ])
+  if (tags) context.contact.tags = tags.map((t: any) => t.tags?.name).filter(Boolean)
+  if (order) context.order = { ...context.order, ...order }
+  if (context.order?.total_amount !== undefined) context.order.total ??= Number(context.order.total_amount)
+}
+
 /** Starts a new execution of an automation for a trigger. */
 export async function startRun(
   automation: Automation,
@@ -93,6 +108,7 @@ export async function startRun(
 
   context.runId = run?.id
   context.pauses = []
+  await complete(context)
   let result = context
   let fatal: string | undefined
   try {

@@ -13,5 +13,5 @@ export async function GET(request: NextRequest) {
   }
   const rt = request.nextUrl.searchParams.get('returnTo') || ''
   const returnTo = rt.startsWith('/') && !rt.startsWith('//') ? rt : '/dashboard/automations'
-  return NextResponse.redirect(googleAuthUrl(signState({ orgId: g.ctx.orgId, userId: g.ctx.user.id, returnTo })))
+  return NextResponse.redirect(googleAuthUrl(signState({ orgId: g.ctx.orgId, userId: g.ctx.user.id, returnTo }), request.nextUrl.searchParams.get('for') === 'calendar'))
 }
