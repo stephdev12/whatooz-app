@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { getCheckoutStatus, type NormalizedStatus } from './saspay-api'
+import { getCheckoutStatus, type CheckoutState } from './saspay-api'
 import { triggerEventAutomations } from '@/lib/automations/runtime'
 
 const PLATFORM_FEE = 0.025 // 2.5 % Whatooz fee on shop sales
@@ -7,79 +7,58 @@ const PERIOD_MS = 30 * 24 * 60 * 60 * 1000
 const LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 
 /**
- * Applies a verified status to a shop order payment (payment_transactions row).
- * Idempotent: the pending -> paid transition can only be claimed once.
+ * Applies a verified SasPay state to a shop order payment (payment_transactions row).
+ * The money part runs in one SQL transaction (settle_order_payment): it checks that the
+ * amount really collected covers the order and that a session is only used once.
  */
 async function applyOrderPayment(
   tx: { id: string; order_id: string; provider_transaction_id: string },
-  status: NormalizedStatus,
-  raw: unknown
+  state: CheckoutState
 ) {
-  if (status === 'pending') return false
+  if (state.status === 'pending') return false
+  const paid = state.status === 'paid'
 
-  const { data: claimed } = await supabaseAdmin
-    .from('payment_transactions')
-    .update({ status, updated_at: new Date().toISOString() })
-    .eq('id', tx.id)
-    .eq('status', 'pending')
-    .select('id')
-  if (!claimed?.length) return false
+  if (paid) {
+    const { data: outcome, error } = await supabaseAdmin.rpc('settle_order_payment', {
+      p_tx_id: tx.id,
+      p_paid_amount: state.amount,
+      p_paid_currency: state.currency,
+      p_fee_rate: PLATFORM_FEE,
+    })
+    if (error) throw error
+    if (outcome !== 'paid') {
+      if (outcome !== 'already_applied') console.warn(`[Reconcile] transaction ${tx.id} not credited: ${outcome}`)
+      return false
+    }
+  } else {
+    const { data: claimed } = await supabaseAdmin
+      .from('payment_transactions')
+      .update({ status: 'failed', updated_at: new Date().toISOString() })
+      .eq('id', tx.id)
+      .eq('status', 'pending')
+      .select('id')
+    if (!claimed?.length) return false
+    // A failed attempt never downgrades an order already paid by another one
+    await supabaseAdmin
+      .from('orders')
+      .update({ payment_status: 'FAILED', updated_at: new Date().toISOString() })
+      .eq('id', tx.order_id)
+      .neq('payment_status', 'PAID')
+  }
 
   const { data: order } = await supabaseAdmin
     .from('orders')
     .select('id, organization_id, total_amount, currency, contact_id, conversation_id, customer_phone')
     .eq('id', tx.order_id)
     .maybeSingle()
-  if (!order) return false
-
-  if (status === 'paid') {
-    const gross = Number(order.total_amount)
-    const fee = Math.round(gross * PLATFORM_FEE)
-    const net = gross - fee
-
-    const { error } = await supabaseAdmin.rpc('increment_wallet_balance', {
-      org_id: order.organization_id,
-      amount_to_add: net,
-    })
-    if (error) throw error
-
-    const { data: wallet } = await supabaseAdmin
-      .from('wallets')
-      .select('id, available_balance')
-      .eq('organization_id', order.organization_id)
-      .single()
-    if (wallet) {
-      await supabaseAdmin.from('wallet_transactions').insert({
-        wallet_id: wallet.id,
-        type: 'SALE',
-        amount: net,
-        direction: 'CREDIT',
-        reference_type: 'order',
-        reference_id: order.id,
-        balance_before: Number(wallet.available_balance) - net,
-        balance_after: wallet.available_balance,
-        status: 'COMPLETED',
-        idempotency_key: `sale:${tx.id}`,
-        metadata: { gross_amount: gross, fee_amount: fee, saspay_session: tx.provider_transaction_id },
-      })
-    }
-  }
-
-  await supabaseAdmin
-    .from('orders')
-    .update({
-      payment_status: status.toUpperCase(),
-      payment_reference: tx.provider_transaction_id,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', order.id)
+  if (!order) return true
 
   // Feeds commerce automations (PAYMENT_SUCCESS / PAYMENT_FAILED triggers)
   await supabaseAdmin.from('commerce_events').insert({
     organization_id: order.organization_id,
-    event_type: status === 'paid' ? 'PAYMENT_SUCCESS' : 'PAYMENT_FAILED',
+    event_type: paid ? 'PAYMENT_SUCCESS' : 'PAYMENT_FAILED',
     order_id: order.id,
-    payload: raw as any,
+    payload: { session_id: tx.provider_transaction_id, status: state.status },
   })
 
   // Runs "Paiement confirmé" automations (e.g. thank-you message, add to sheet)
@@ -87,12 +66,12 @@ async function applyOrderPayment(
     try {
       await triggerEventAutomations({
         organizationId: order.organization_id,
-        triggerType: status === 'paid' ? 'payment_confirmed' : 'payment_failed',
+        triggerType: paid ? 'payment_confirmed' : 'payment_failed',
         contactPhone: order.customer_phone,
         contactId: order.contact_id,
         conversationId: order.conversation_id,
         order,
-        payment: { status, provider: 'saspay', reference: tx.provider_transaction_id },
+        payment: { status: state.status, provider: 'saspay', reference: tx.provider_transaction_id },
       })
     } catch (e) {
       console.error('[Reconcile] payment automations failed', e)
@@ -101,24 +80,30 @@ async function applyOrderPayment(
   return true
 }
 
-/** Applies a verified status to a subscription checkout (subscription_checkouts row). */
+/** Applies a verified state to a subscription checkout (subscription_checkouts row). */
 async function applySubscriptionCheckout(
-  row: { id: string; session_id: string; organization_id: string; plan_id: string },
-  status: NormalizedStatus,
-  transactionId: string | null
+  row: { id: string; session_id: string; organization_id: string; plan_id: string; amount: number },
+  state: CheckoutState
 ) {
-  if (status === 'pending') return false
+  if (state.status === 'pending') return false
+
+  // Paid less than the plan price: keep it out of the way for a manual check
+  const short =
+    state.status === 'paid' &&
+    ((state.amount !== null && state.amount < Number(row.amount)) || (state.currency !== null && state.currency !== 'XOF'))
+  const status = short ? 'review' : state.status
 
   const { data: claimed } = await supabaseAdmin
     .from('subscription_checkouts')
     .update({
       status,
-      transaction_id: transactionId,
+      transaction_id: state.transactionId,
       paid_at: status === 'paid' ? new Date().toISOString() : null,
     })
     .eq('id', row.id)
     .eq('status', 'pending')
     .select('id')
+  if (short) console.warn(`[Reconcile] subscription checkout ${row.id}: amount paid is below the plan price`)
   if (!claimed?.length || status !== 'paid') return !!claimed?.length
 
   const { data: sub } = await supabaseAdmin
@@ -144,20 +129,22 @@ async function applySubscriptionCheckout(
   return true
 }
 
+const SUB_COLUMNS = 'id, session_id, organization_id, plan_id, amount'
+
 /** Re-checks the pending subscription checkouts of one organization (billing return page). */
 export async function reconcileOrgSubscriptions(organizationId: string) {
   const { data: rows } = await supabaseAdmin
     .from('subscription_checkouts')
-    .select('id, session_id, organization_id, plan_id')
+    .select(SUB_COLUMNS)
     .eq('organization_id', organizationId)
     .eq('status', 'pending')
     .gte('created_at', new Date(Date.now() - LOOKBACK_MS).toISOString())
     .limit(5)
   let paid = false
   for (const row of rows ?? []) {
-    const v = await getCheckoutStatus(row.session_id)
-    await applySubscriptionCheckout(row, v.status, v.transactionId)
-    if (v.status === 'paid') paid = true
+    const state = await getCheckoutStatus(row.session_id)
+    const applied = await applySubscriptionCheckout(row, state)
+    if (applied && state.status === 'paid') paid = true
   }
   return { paid, pending: (rows?.length ?? 0) > 0 && !paid }
 }
@@ -178,6 +165,7 @@ export async function reconcilePendingPayments(limit = 50) {
     .eq('provider', 'saspay')
     .eq('status', 'pending')
     .not('provider_transaction_id', 'is', null)
+    .not('order_id', 'is', null)
     .gte('created_at', since)
     .order('created_at', { ascending: false })
     .limit(limit)
@@ -185,8 +173,7 @@ export async function reconcilePendingPayments(limit = 50) {
   for (const tx of orderTxs ?? []) {
     try {
       checked++
-      const v = await getCheckoutStatus(tx.provider_transaction_id)
-      if (await applyOrderPayment(tx, v.status, v.raw)) applied++
+      if (await applyOrderPayment(tx, await getCheckoutStatus(tx.provider_transaction_id))) applied++
     } catch (e) {
       console.error('[Reconcile] order tx', tx.id, e)
     }
@@ -194,7 +181,7 @@ export async function reconcilePendingPayments(limit = 50) {
 
   const { data: subRows } = await supabaseAdmin
     .from('subscription_checkouts')
-    .select('id, session_id, organization_id, plan_id')
+    .select(SUB_COLUMNS)
     .eq('status', 'pending')
     .gte('created_at', since)
     .order('created_at', { ascending: false })
@@ -203,8 +190,7 @@ export async function reconcilePendingPayments(limit = 50) {
   for (const row of subRows ?? []) {
     try {
       checked++
-      const v = await getCheckoutStatus(row.session_id)
-      if (await applySubscriptionCheckout(row, v.status, v.transactionId)) applied++
+      if (await applySubscriptionCheckout(row, await getCheckoutStatus(row.session_id))) applied++
     } catch (e) {
       console.error('[Reconcile] subscription checkout', row.id, e)
     }

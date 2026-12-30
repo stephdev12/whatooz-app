@@ -59,7 +59,7 @@ export async function GET() {
     // 6. Récupérer les configurations WhatsApp actives
     const { data: whatsappConfigs } = await supabaseAdmin
       .from('whatsapp_config')
-      .select('organization_id, phone_number_id, is_active')
+      .select('organization_id, phone_number_id, connected')
 
     // 7. Nombre total de messages échangés
     const { count: totalMessagesCount } = await supabaseAdmin

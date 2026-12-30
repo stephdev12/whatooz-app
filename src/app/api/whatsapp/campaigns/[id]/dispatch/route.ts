@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { requireOrgMember } from '@/lib/auth/guard'
-import { executeCampaign } from '@/lib/whatsapp/campaign-dispatcher'
+import { executeCampaign } from '@/lib/campaigns/send'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params

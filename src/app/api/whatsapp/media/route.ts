@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { supabaseAdmin } from '@/lib/supabase/admin'
+import { requireOrgMember } from '@/lib/auth/guard'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { uploadResumableMedia } from '@/lib/whatsapp/meta-api'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
@@ -9,13 +8,6 @@ export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-
-    if (!user) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-
     const formData = await request.formData()
     const file = formData.get('file') as File | null
     const organizationId = formData.get('organization_id') as string | null
@@ -26,6 +18,9 @@ export async function POST(request: NextRequest) {
     if (!organizationId) {
       return NextResponse.json({ error: 'ID organisation manquant' }, { status: 400 })
     }
+
+    const guard = await requireOrgMember(request, { orgId: organizationId, minRole: 'AGENT' })
+    if (!guard.ok) return guard.response
 
     // 1. Fetch organization WhatsApp config
     const config: any = await getWhatsAppConfig({ organizationId: organizationId, select: 'access_token_encrypted' })

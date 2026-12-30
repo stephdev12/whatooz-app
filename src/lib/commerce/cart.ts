@@ -6,17 +6,41 @@ export interface CartItemInput {
 }
 
 export interface ValidatedCart {
-  validItems: { product_id: string; quantity: number; unit_price: number }[]
+  items: {
+    meta_product_id: string
+    retailer_id: string
+    name: string | null
+    image_url: string | null
+    quantity: number
+    unit_price: number
+    currency: string
+  }[]
   totalAmount: number
   currency: string
+}
+
+export interface ShopCustomer {
+  name: string
+  phone: string
+  email: string | null
 }
 
 const MAX_ITEMS = 50
 const MAX_QTY = 999
 
+/** Products of the synced Meta catalog that can be sold online. */
+export function sellableProducts(organizationId: string) {
+  return supabaseAdmin
+    .from('meta_catalog_products')
+    .select('id, retailer_id, name, description, price, currency, image_url, availability')
+    .eq('organization_id', organizationId)
+    .gt('price', 0)
+    .or('availability.is.null,availability.neq.out of stock')
+}
+
 /**
  * Server-side cart validation for public checkouts.
- * Prices always come from the DB; products must be active and belong to the shop's organization.
+ * Prices always come from the DB; products must be available and belong to the shop's organization.
  */
 export async function validateCart(
   organizationId: unknown,
@@ -36,32 +60,91 @@ export async function validateCart(
     qty.set(raw.id, (qty.get(raw.id) ?? 0) + q)
   }
 
-  const { data: products, error } = await supabaseAdmin
-    .from('products')
-    .select('id, price, currency, stock, is_active')
-    .eq('organization_id', organizationId)
-    .eq('is_active', true)
-    .in('id', [...qty.keys()])
-
+  const { data: products, error } = await sellableProducts(organizationId).in('id', [...qty.keys()])
   if (error || !products || products.length !== qty.size) {
     return { ok: false, error: 'Produit introuvable ou indisponible' }
   }
 
   const currency = products[0].currency || 'XOF'
-  let totalAmount = 0
-  const validItems = products.map((p) => {
-    const quantity = qty.get(p.id)!
-    totalAmount += Number(p.price) * quantity
-    return { product_id: p.id, quantity, unit_price: Number(p.price) }
-  })
+  if (products.some((p) => (p.currency || 'XOF') !== currency)) return { ok: false, error: 'Devises incompatibles' }
 
-  for (const p of products) {
-    if (typeof p.stock === 'number' && p.stock < qty.get(p.id)!) {
-      return { ok: false, error: 'Stock insuffisant' }
+  let totalAmount = 0
+  const lines = products.map((p) => {
+    const quantity = qty.get(p.id)!
+    const unit_price = Number(p.price)
+    totalAmount += unit_price * quantity
+    return {
+      meta_product_id: p.id,
+      retailer_id: p.retailer_id,
+      name: p.name,
+      image_url: p.image_url,
+      quantity,
+      unit_price,
+      currency,
     }
-    if ((p.currency || 'XOF') !== currency) return { ok: false, error: 'Devises incompatibles' }
+  })
+  return { ok: true, cart: { items: lines, totalAmount, currency } }
+}
+
+export function parseCustomer(raw: any): { ok: true; customer: ShopCustomer } | { ok: false; error: string } {
+  const name = typeof raw?.name === 'string' ? raw.name.trim().slice(0, 120) : ''
+  const phone = typeof raw?.phone === 'string' ? raw.phone.replace(/[\s().-]/g, '') : ''
+  const email = typeof raw?.email === 'string' ? raw.email.trim().slice(0, 200) : ''
+  if (!name) return { ok: false, error: 'Nom requis' }
+  if (!/^\+?\d{8,15}$/.test(phone)) return { ok: false, error: 'Numéro de téléphone invalide' }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: 'E-mail invalide' }
+  return { ok: true, customer: { name, phone: phone.replace(/^\+/, ''), email: email || null } }
+}
+
+/** Creates the contact (if new), the order and its lines from a validated cart. */
+export async function createShopOrder(input: {
+  organizationId: string
+  cart: ValidatedCart
+  customer: ShopCustomer
+  provider: 'saspay' | 'whatsapp'
+}) {
+  const { organizationId, cart, customer, provider } = input
+
+  const { data: existing } = await supabaseAdmin
+    .from('contacts')
+    .select('id')
+    .eq('organization_id', organizationId)
+    .eq('phone', customer.phone)
+    .limit(1)
+  let contactId = existing?.[0]?.id ?? null
+  if (!contactId) {
+    const { data: created } = await supabaseAdmin
+      .from('contacts')
+      .insert({ organization_id: organizationId, name: customer.name, phone: customer.phone, email: customer.email })
+      .select('id')
+      .single()
+    contactId = created?.id ?? null
   }
 
-  if (!(totalAmount > 0)) return { ok: false, error: 'Montant invalide' }
-  return { ok: true, cart: { validItems, totalAmount, currency } }
+  const { data: order, error } = await supabaseAdmin
+    .from('orders')
+    .insert({
+      organization_id: organizationId,
+      contact_id: contactId,
+      customer_phone: customer.phone,
+      subtotal: cart.totalAmount,
+      total_amount: cart.totalAmount,
+      currency: cart.currency,
+      status: 'PENDING_PAYMENT',
+      payment_status: 'PENDING',
+      payment_provider: provider,
+      metadata: { source: 'shop', customer_name: customer.name, customer_email: customer.email },
+    })
+    .select('id')
+    .single()
+  if (error || !order) throw new Error('Commande non créée')
+
+  const { error: itemsError } = await supabaseAdmin
+    .from('order_items')
+    .insert(cart.items.map((i) => ({ order_id: order.id, ...i })))
+  if (itemsError) {
+    await supabaseAdmin.from('orders').delete().eq('id', order.id)
+    throw new Error('Commande non créée')
+  }
+  return order.id as string
 }

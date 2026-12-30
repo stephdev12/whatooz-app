@@ -1,25 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { FlowCrypto } from '@/lib/whatsapp/flows/crypto'
-import { decrypt } from '@/lib/whatsapp/encryption'
+import { sealPrivateKey } from '@/lib/whatsapp/flows/keys'
 import { requireOrgMember } from '@/lib/auth/guard'
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
   const guard = await requireOrgMember(request)
   if (!guard.ok) return guard.response
   const organizationId = guard.ctx.orgId
 
   const { data: config } = await supabaseAdmin
     .from('flow_endpoint_configs')
-    .select('*')
+    .select('is_active, public_key_pem')
     .eq('flow_id', id)
     .eq('organization_id', organizationId)
     .maybeSingle()
@@ -36,12 +29,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
   const guard = await requireOrgMember(request, { minRole: 'MANAGER' })
   if (!guard.ok) return guard.response
   const organizationId = guard.ctx.orgId
@@ -65,7 +52,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         .from('flow_endpoint_configs')
         .update({
           public_key_pem: publicKey,
-          private_key_pem: privateKey,
+          private_key_pem: sealPrivateKey(privateKey),
           is_active: true,
           updated_at: new Date().toISOString()
         })
@@ -77,7 +64,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           organization_id: organizationId,
           flow_id: id,
           public_key_pem: publicKey,
-          private_key_pem: privateKey,
+          private_key_pem: sealPrivateKey(privateKey),
           is_active: true
         })
     }

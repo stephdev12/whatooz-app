@@ -8,7 +8,10 @@ import {
   sendCatalogMessage,
 } from '@/lib/whatsapp/meta-api'
 import { BuilderNode, BuilderEdge, WorkflowExecutionContext } from '@/components/automations/builder/types'
-import { SASPAY_BASE_URL } from '@/lib/payments/saspay-api'
+import { createOrderPayment } from '@/lib/payments/order-payment'
+import { safeFetch } from '@/lib/net/safe-fetch'
+import { recordOutbound } from '@/lib/whatsapp/outbound'
+import { replyWithAssistant } from '@/lib/ai/auto-reply'
 import {
   getGoogleAccessToken,
   parseSpreadsheetId,
@@ -188,6 +191,7 @@ export function evaluateCondition(node: BuilderNode, context: WorkflowExecutionC
     case 'less_than':
       return parseFloat(actualValue) < parseFloat(expectedValue)
     case 'exists':
+    case 'not_empty':
       return actualValue !== '' && actualValue !== undefined && actualValue !== null
     case 'empty':
       return actualValue === '' || actualValue === undefined || actualValue === null
@@ -461,62 +465,27 @@ export async function executeActionNode(
       context.variables.payment_amount = numericAmount
       context.variables.montant = numericAmount
 
-      // 2. Resolve credentials & parameters
-      const apiKey = (process.env.SASPAY_API_KEY || payload.apiKey || payload.saspayApiKey || '').trim()
+      // 2. Every payment needs an order: it is what credits the merchant wallet
+      //    and fires "Paiement confirmé" automations once SasPay confirms.
       const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://whatooz.space'
-      const returnUrl = payload.returnUrl || `${baseUrl}/shop`
       const rawDescription = payload.description || payload.paymentDescription || `Paiement WhatsApp - ${context.contact.name || recipientPhone}`
       const description = interpolateVariables(rawDescription, context)
 
-      if (!apiKey || apiKey === 'sk_live_votre_cle_secrete_saspay') {
-        throw new Error(
-          `Configuration du service de paiement indisponible côté serveur. Veuillez contacter le support.`
-        )
-      }
-
-      // 3. Call REAL Checkout Session API
-      console.log(`[Workflow Engine] Creating Payment session: ${numericAmount} XOF for ${recipientPhone}`)
-      const saspayResponse = await fetch(`${SASPAY_BASE_URL}/checkout-sessions/`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          amount: numericAmount.toString(),
-          currency: 'XOF',
-          description,
-          customer_email: context.flowResponse?.email || context.variables?.email || 'client@whatooz.com',
-          customer_name: context.contact.name || recipientPhone || 'Client Whatooz',
-          customer_phone: recipientPhone || undefined,
-          return_url: returnUrl,
-          metadata: {
-            organization_id: context.organizationId,
-            contact_phone: recipientPhone,
-            automation_id: context.automationId,
-            order_id: context.order?.id,
-          },
-        }),
-      })
-
-      const saspayData = await saspayResponse.json().catch(() => ({}))
-
-      if (!saspayResponse.ok) {
-        const errorDetail = saspayData.error?.detail || saspayData.message || saspayData.detail || JSON.stringify(saspayData)
-        throw new Error(`Erreur lors de la génération du lien de paiement (${saspayResponse.status}): ${errorDetail}`)
-      }
-
-      const checkoutUrl = saspayData.data?.checkout_url || saspayData.checkout_url
-      const sessionId = saspayData.data?.id || saspayData.id
-
-      if (!checkoutUrl) {
-        throw new Error(`Le service de paiement n'a pas retourné de lien de paiement valide.`)
-      }
-
-      // 4. Every payment needs an order: it is what credits the merchant wallet
-      //    and fires "Paiement confirmé" automations once SasPay confirms.
-      if (!context.order?.id) {
-        const { data: createdOrder } = await supabaseAdmin
+      const { data: currentOrder } = context.order?.id
+        ? await supabaseAdmin
+            .from('orders')
+            .select('id, total_amount, payment_status')
+            .eq('id', context.order.id)
+            .eq('organization_id', context.organizationId)
+            .maybeSingle()
+        : { data: null }
+      // The link must collect exactly what the order says; another amount gets its own order
+      let orderId =
+        currentOrder && currentOrder.payment_status !== 'PAID' && Number(currentOrder.total_amount) === numericAmount
+          ? currentOrder.id
+          : null
+      if (!orderId) {
+        const { data: createdOrder, error: orderError } = await supabaseAdmin
           .from('orders')
           .insert({
             organization_id: context.organizationId,
@@ -528,34 +497,26 @@ export async function executeActionNode(
             status: 'PENDING_PAYMENT',
             payment_status: 'PENDING',
             payment_provider: 'saspay',
-            saspay_checkout_url: checkoutUrl,
-            metadata: { source: 'automation', automation_id: context.automationId, description, flow: context.flowResponse ?? null },
+            metadata: { source: 'automation', automation_id: context.automationId, description, flow: context.flowResponse ?? null, parent_order: context.order?.id ?? null },
           })
           .select('id, total_amount')
           .single()
-        if (createdOrder) context.order = { ...(context.order || {}), ...createdOrder }
+        if (orderError || !createdOrder) throw new Error(`Commande non créée : ${orderError?.message}`)
+        orderId = createdOrder.id
+        context.order = { ...(context.order || {}), ...createdOrder }
       }
 
-      // 5. Record transaction in database
-      try {
-        await supabaseAdmin.from('payment_transactions').insert({
-          organization_id: context.organizationId,
-          order_id: context.order?.id || null,
-          provider: 'saspay',
-          provider_transaction_id: sessionId,
-          payment_link: checkoutUrl,
-          amount: numericAmount,
-          currency: 'XOF',
-          status: 'pending',
-          customer_phone: recipientPhone || null,
-          metadata: {
-            source: 'automation_builder',
-            automation_id: context.automationId,
-          },
-        })
-      } catch (txErr) {
-        console.error('[Workflow Engine] Failed to record payment_transactions in DB:', txErr)
-      }
+      // 3. SasPay checkout session, recorded for reconciliation
+      const { checkoutUrl, sessionId } = await createOrderPayment({
+        organizationId: context.organizationId,
+        orderId: orderId!,
+        description,
+        customerName: context.contact.name,
+        customerPhone: recipientPhone,
+        customerEmail: context.flowResponse?.email || context.variables?.email,
+        returnUrl: payload.returnUrl || baseUrl,
+        metadata: { source: 'automation', automation_id: context.automationId },
+      })
 
       // 5. Expose variables for subsequent nodes
       context.variables.payment_url = checkoutUrl
@@ -664,8 +625,24 @@ export async function executeActionNode(
       return { removedTag: tagName }
     }
 
+    case 'ai_agent': {
+      if (!context.conversationId || !context.contact.id) return { skipped: true, reason: 'No conversation' }
+      const answer = await replyWithAssistant({
+        organizationId: context.organizationId,
+        conversationId: context.conversationId,
+        contactId: context.contact.id,
+        phoneNumberId: config.phoneNumberId,
+        customerPhone: recipientPhone,
+        messageType: 'text',
+        instructions: interpolateVariables(payload.prompt || payload.agentPrompt || data.agentPrompt || '', context),
+        force: true,
+      })
+      if (!answer.sent) throw new Error(answer.reason)
+      return { text: answer.text }
+    }
+
     case 'assign_agent': {
-      const userId = payload.assignedUserId || data.assignedUserId
+      const userId = payload.assignedUserId || payload.agentId || data.assignedUserId
       if (userId && context.contact?.phone) {
         await supabaseAdmin
           .from('conversations')
@@ -762,16 +739,17 @@ export async function executeActionNode(
         }
       }
 
-      const timeoutMs = payload.timeoutMs || 15000
+      const timeoutMs = Math.min(Math.max(Number(payload.timeoutMs) || 15000, 1000), 30000)
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
       try {
-        const res = await fetch(url, {
+        const res = await safeFetch(url, {
           method,
           headers,
           body,
           signal: controller.signal,
+          timeoutMs,
         })
         clearTimeout(timeoutId)
 
@@ -1005,7 +983,7 @@ export async function executeActionNode(
           parsedData = { value: interpolatedData }
         }
 
-        const res = await fetch(webhookUrl, {
+        const res = await safeFetch(webhookUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1275,39 +1253,18 @@ export async function executeActionNode(
 /**
  * Helper to log an outbound message in conversations/messages table.
  */
-async function logOutboundMessage(
-  context: WorkflowExecutionContext,
-  text: string,
-  type: string,
-  wamid: string
-) {
-  // Find conversation
-  const { data: conv } = await supabaseAdmin
-    .from('conversations')
-    .select('id')
-    .eq('organization_id', context.organizationId)
-    .eq('contact_phone', context.contact.phone)
-    .maybeSingle()
-
-  if (conv?.id) {
-    await supabaseAdmin.from('messages').insert({
-      conversation_id: conv.id,
-      direction: 'outbound',
-      message_type: type,
-      content_text: text,
-      wamid,
-      status: 'sent',
-      created_at: new Date().toISOString(),
-    })
-
-    await supabaseAdmin
-      .from('conversations')
-      .update({
-        last_message_text: text.slice(0, 200),
-        last_message_at: new Date().toISOString(),
-      })
-      .eq('id', conv.id)
-  }
+async function logOutboundMessage(context: WorkflowExecutionContext, text: string, type: string, wamid: string) {
+  if (!context.phoneNumberId) return
+  await recordOutbound({
+    organizationId: context.organizationId,
+    conversationId: context.conversationId,
+    phoneNumberId: context.phoneNumberId,
+    to: context.contact.phone,
+    type,
+    text,
+    wamid,
+    sentBy: 'automation',
+  })
 }
 
 /**
@@ -1532,7 +1489,7 @@ export async function executeAutomationWorkflow(
   // Update automation execution counter
   try {
     const { error: rpcErr } = await supabaseAdmin.rpc('increment_automation_executions', {
-      automation_id: automation.id,
+      p_automation_id: automation.id,
     })
     if (rpcErr) {
       // Fallback manual increment

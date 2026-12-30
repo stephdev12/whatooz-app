@@ -1,24 +1,11 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { WhatoozTemplate } from '@/lib/templates/types'
+import { getSessionUser } from '@/lib/auth/guard'
 import { validateTemplate } from '@/lib/templates/validator'
 
-export async function POST(request: Request, props: { params: Promise<{ id: string }> }) {
-  const params = await props.params;
-  try {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-
-    // A validate payload could be the template itself (without saving) 
-    // or we fetch the current saved template
-    const payload = await request.json() as WhatoozTemplate
-
-    const validationResult = validateTemplate(payload)
-
-    return NextResponse.json(validationResult)
-  } catch (error: any) {
-    console.error('Erreur Validation Templates:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
-  }
+/** Checks an unsaved template (the id is ignored: "new" works too). */
+export async function POST(request: Request) {
+  if (!(await getSessionUser())) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
+  const template = await request.json().catch(() => null)
+  if (!template) return NextResponse.json({ error: 'Modèle illisible' }, { status: 400 })
+  return NextResponse.json(validateTemplate(template))
 }

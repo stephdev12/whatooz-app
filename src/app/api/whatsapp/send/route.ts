@@ -4,6 +4,8 @@ import { getSubscriptionState } from '@/lib/quota'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { recordOutbound } from '@/lib/whatsapp/outbound'
+import { HUMAN_TAKEOVER_MS } from '@/lib/ai/settings'
 import {
   sendTextMessage,
   sendTemplateMessage,
@@ -100,8 +102,10 @@ export async function POST(request: NextRequest) {
       .from('conversations')
       .select('id, phone_number_id')
       .eq('id', conversationId)
+      .eq('organization_id', organizationId)
       .maybeSingle()
-    if (c) {
+    if (!c) return NextResponse.json({ error: 'Conversation introuvable' }, { status: 404 })
+    {
       existingConvoData = c
       if (!targetPhoneNumberId && c.phone_number_id) {
         targetPhoneNumberId = c.phone_number_id
@@ -144,6 +148,7 @@ export async function POST(request: NextRequest) {
       .from('messages')
       .select('id, wamid, content_text, message_type')
       .eq('id', targetReplyId)
+      .eq('organization_id', organizationId)
       .maybeSingle()
 
     if (replyMsg?.wamid) {
@@ -184,7 +189,6 @@ export async function POST(request: NextRequest) {
         }
 
         // Build Meta template components (header image, body parameters)
-        console.log('--- TEST SEND COMPONENTS ---', JSON.stringify(components, null, 2));
         let resolvedComponents: Array<Record<string, unknown>> = components || []
         if (resolvedComponents.length === 0) {
           const comps: Array<Record<string, unknown>> = []
@@ -415,82 +419,27 @@ export async function POST(request: NextRequest) {
           ? `[WhatsApp Flow: ${flowCta || 'Formulaire'}]`
           : `[${type}]${caption ? ': ' + caption : ''}`
 
-  // Find or create conversation if conversationId is missing
-  let activeConvoId = conversationId
-  if (!activeConvoId) {
-    const { data: existingConvo } = await supabaseAdmin
-      .from('conversations')
-      .select('id')
-      .eq('organization_id', organizationId)
-      .eq('contact_phone', to)
-      .maybeSingle()
-
-    if (existingConvo) {
-      activeConvoId = existingConvo.id
-    } else {
-      // Try to fetch name from contacts table first
-      const { data: contact } = await supabaseAdmin
-        .from('contacts')
-        .select('name')
-        .eq('organization_id', organizationId)
-        .eq('phone', to)
-        .maybeSingle()
-        
-      const contactName = contact?.name || to
-
-      const { data: newConvo } = await supabaseAdmin
-        .from('conversations')
-        .insert({
-          organization_id: organizationId,
-          phone_number_id: phoneNumberId,
-          contact_phone: to,
-          contact_name: contactName,
-          status: 'open',
-          has_replied: true,
-          last_message_text: contentText,
-          last_message_at: new Date().toISOString(),
-        })
-        .select('id')
-        .single()
-      if (newConvo) {
-        activeConvoId = newConvo.id
-      }
-    }
-  }
-
-  const { data: message, error: insertError } = await supabaseAdmin
-    .from('messages')
-    .insert({
-      conversation_id: activeConvoId,
-      organization_id: organizationId,
-      phone_number_id: phoneNumberId,
-      direction: 'outbound',
-      message_type: type,
-      content_text: contentText,
+  const { message, conversationId: activeConvoId } = await recordOutbound({
+    organizationId,
+    conversationId,
+    phoneNumberId,
+    to,
+    type,
+    text: contentText,
+    wamid: result.messageId,
+    extra: {
       media_url: mediaUrl || mediaId || null,
-      wamid: result.messageId,
-      status: 'sent',
       reply_to_message_id: targetReplyId || null,
       context_wamid: contextMessageId || null,
       quoted_content: quotedMessageData,
       sender_user_id: user.id,
-    })
-    .select()
-    .single()
-
-  // Update conversation last_message and has_replied
-  if (activeConvoId) {
-    await supabaseAdmin
-      .from('conversations')
-      .update({
-        last_message_text: contentText,
-        last_message_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        has_replied: true,
-        phone_number_id: phoneNumberId,
-      })
-      .eq('id', activeConvoId)
-  }
+    },
+  })
+  // A person answered: the assistant leaves them the conversation for a while
+  await supabaseAdmin
+    .from('conversations')
+    .update({ assistant_paused_until: new Date(Date.now() + HUMAN_TAKEOVER_MS).toISOString() })
+    .eq('id', activeConvoId)
 
   return NextResponse.json({ success: true, messageId: result.messageId, message, conversationId: activeConvoId })
 }

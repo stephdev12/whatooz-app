@@ -3,10 +3,9 @@ import type { User } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { isPlatformAdmin } from '@/lib/admin'
+import { hasRole, type OrgRole } from '@/lib/auth/roles'
 
-export type OrgRole = 'OWNER' | 'ADMIN' | 'MANAGER' | 'AGENT' | 'VIEWER'
-
-const RANK: Record<OrgRole, number> = { VIEWER: 0, AGENT: 1, MANAGER: 2, ADMIN: 3, OWNER: 4 }
+export type { OrgRole }
 
 export interface OrgContext {
   user: User
@@ -62,7 +61,7 @@ export async function requireOrgMember(
   if (!role && isPlatformAdmin(user.email)) role = 'OWNER'
   if (!role) return fail(403, 'Forbidden: not a member of this organization')
 
-  if (opts.minRole && RANK[role] < RANK[opts.minRole]) {
+  if (opts.minRole && !hasRole(role, opts.minRole)) {
     return fail(403, 'Forbidden: insufficient role')
   }
   return { ok: true, ctx: { user, orgId, role } }

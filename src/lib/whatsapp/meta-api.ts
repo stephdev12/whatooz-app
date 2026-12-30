@@ -949,9 +949,8 @@ export async function updateWabaFlowJson(args: {
   let cleanJson: any
   try {
     cleanJson = typeof flowJson === 'string' ? JSON.parse(flowJson) : JSON.parse(JSON.stringify(flowJson))
-    if (cleanJson && typeof cleanJson === 'object' && '_ui_meta' in cleanJson) {
-      delete cleanJson._ui_meta
-    }
+    // Keys starting with "_" are ours (editor state): Meta rejects unknown properties
+    for (const key of Object.keys(cleanJson ?? {})) if (key.startsWith('_')) delete cleanJson[key]
   } catch {
     cleanJson = flowJson
   }

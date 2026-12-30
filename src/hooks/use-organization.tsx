@@ -8,7 +8,7 @@ export type Organization = {
   id: string
   name: string
   slug: string
-  access_code?: string
+  logo_url?: string | null
 }
 
 export type OrganizationMember = {
@@ -54,7 +54,7 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
       .select(`
         organization_id,
         role,
-        organization:organizations ( id, name, slug, access_code )
+        organization:organizations ( id, name, slug, logo_url )
       `)
       .eq('user_id', user.id)
 

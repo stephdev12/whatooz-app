@@ -81,13 +81,25 @@ export function createCheckoutSession(input: {
 
 export type NormalizedStatus = 'paid' | 'failed' | 'pending'
 
+export interface CheckoutState {
+  status: NormalizedStatus
+  transactionId: string | null
+  /** Amount SasPay says it collected, or null when the response does not carry one. */
+  amount: number | null
+  currency: string | null
+}
+
+const toAmount = (v: unknown) => {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
 /**
  * GET /checkout-sessions/{id}/status/ — SasPay re-checks the gateway before answering,
  * so this is the trusted source for the payment state.
  */
-export async function getCheckoutStatus(
-  sessionId: string
-): Promise<{ status: NormalizedStatus; transactionId: string | null; raw: any }> {
+export async function getCheckoutStatus(sessionId: string): Promise<CheckoutState> {
   const raw = await saspayRequest<any>(`/checkout-sessions/${encodeURIComponent(sessionId)}/status/`)
   const s = String(raw?.status ?? '').toUpperCase()
   const t = String(raw?.transaction_status ?? '').toUpperCase()
@@ -97,7 +109,12 @@ export async function getCheckoutStatus(
       : ['FAILED', 'CANCELLED', 'EXPIRED'].includes(s) || ['FAILED', 'CANCELLED'].includes(t)
         ? 'failed'
         : 'pending'
-  return { status, transactionId: raw?.transaction_id ?? null, raw }
+  return {
+    status,
+    transactionId: raw?.transaction_id ?? null,
+    amount: toAmount(raw?.amount),
+    currency: raw?.currency ? String(raw.currency).toUpperCase() : null,
+  }
 }
 
 /**

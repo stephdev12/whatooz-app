@@ -1,131 +1,48 @@
-import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { after, NextResponse } from 'next/server'
+import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { checkQuota } from '@/lib/quota'
-import { executeCampaign } from '@/lib/whatsapp/campaign-dispatcher'
+import { createCampaign, withLiveStats } from '@/lib/campaigns/create'
+import { executeCampaign } from '@/lib/campaigns/send'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 export async function GET(request: Request) {
-  const supabase = await createClient()
-  const { data: { session } } = await supabase.auth.getSession()
-
-  if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const { searchParams } = new URL(request.url)
-  const organizationId = searchParams.get('organizationId')
-
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
-
-  const { data: broadcasts, error } = await supabase
+  const g = await requireOrgMember(request, { orgId: new URL(request.url).searchParams.get('organizationId') })
+  if (!g.ok) return g.response
+  const { data, error } = await supabaseAdmin
     .from('broadcast_campaigns')
     .select('*')
-    .eq('organization_id', organizationId)
+    .eq('organization_id', g.ctx.orgId)
     .order('created_at', { ascending: false })
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
-  }
-
-  return NextResponse.json(broadcasts)
+    .limit(200)
+  if (error) return NextResponse.json({ error: 'Campagnes indisponibles' }, { status: 500 })
+  return NextResponse.json(await withLiveStats(data))
 }
 
 export async function POST(request: Request) {
-  const supabase = await createClient()
-  const { data: { session } } = await supabase.auth.getSession()
-
-  if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const body = await request.json().catch(() => null)
+  if (!body?.organizationId || !body.name?.trim() || !body.message_payload) {
+    return NextResponse.json({ error: 'Champs obligatoires manquants.' }, { status: 400 })
   }
+  const g = await requireOrgMember(request, { orgId: body.organizationId, minRole: 'MANAGER' })
+  if (!g.ok) return g.response
 
-  try {
-    const body = await request.json()
-    const { 
-      organizationId, 
-      name, 
-      campaign_mode,
-      target_type, 
-      target_tags, 
-      target_contacts, 
-      message_type, 
-      message_payload, 
-      scheduled_at,
-      recurrence
-    } = body
+  const created = await createCampaign({
+    organizationId: g.ctx.orgId,
+    name: body.name,
+    targetType: body.target_type,
+    targetTags: body.target_tags,
+    targetContacts: body.target_contacts,
+    payload: body.message_payload,
+    scheduledAt: body.scheduled_at,
+  })
+  if (!created.ok) return NextResponse.json({ error: created.error }, { status: created.status })
 
-    if (!organizationId || !name || !message_type || !message_payload) {
-      return NextResponse.json({ error: 'Champs obligatoires manquants.' }, { status: 400 })
-    }
-
-    // 1. Verify if organization is allowed to send campaigns (Starter minimum)
-    const campaignQuota = await checkQuota(organizationId, 'campaigns')
-    if (!campaignQuota.allowed) {
-      return NextResponse.json({ error: campaignQuota.error }, { status: 403 })
-    }
-
-    // 2. Verify if scheduled/recurring campaigns are allowed (Requires Growth or higher)
-    const isScheduled = Boolean(scheduled_at) || (recurrence && recurrence !== 'once') || (message_payload?.scheduling?.mode === 'recurring')
-    if (isScheduled) {
-      const scheduledQuota = await checkQuota(organizationId, 'scheduled_campaigns')
-      if (!scheduledQuota.allowed) {
-        return NextResponse.json({ error: scheduledQuota.error }, { status: 403 })
-      }
-    }
-
-    const initialStatus = isScheduled ? 'scheduled' : 'sending'
-
-    // 3. Create the campaign entry
-    const { data: campaign, error } = await supabase
-      .from('broadcast_campaigns')
-      .insert([
-        {
-          organization_id: organizationId,
-          name,
-          target_type: target_type || 'all',
-          target_tags: target_tags || [],
-          target_contacts: target_contacts || [],
-          message_type,
-          message_payload,
-          scheduled_at: isScheduled ? (scheduled_at || new Date().toISOString()) : null,
-          recurrence: recurrence || (isScheduled ? 'recurring' : 'once'),
-          status: initialStatus,
-          stats: { sent: 0, delivered: 0, read: 0, failed: 0 }
-        }
-      ])
-      .select()
-      .single()
-
-    if (error) {
-      throw error
-    }
-
-    // 4. If direct execution (immediate), process the batch with contact personalization
-    if (!isScheduled) {
-      const dispatchRes = await executeCampaign(campaign.id)
-
-      const { data: updatedCampaign } = await supabaseAdmin
-        .from('broadcast_campaigns')
-        .select('*')
-        .eq('id', campaign.id)
-        .single()
-
-      if (dispatchRes.status === 'failed' && dispatchRes.sentCount === 0) {
-        return NextResponse.json({
-          ...(updatedCampaign || campaign),
-          error: `Échec de l'envoi de la campagne (0 message envoyé). Erreur : ${dispatchRes.error || 'Vérifiez vos paramètres Meta et numéros autorisés.'}`
-        }, { status: 400 })
-      }
-
-      return NextResponse.json(updatedCampaign || campaign)
-    }
-
-    return NextResponse.json(campaign)
-  } catch (err: any) {
-    console.error('Create campaign error:', err)
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  // Sending continues after the answer: the page follows the progress live
+  if (!created.scheduled) {
+    after(() => executeCampaign(created.campaign.id).catch((e) => console.error('[Campaign]', e)))
+    return NextResponse.json({ ...created.campaign, status: 'sending' })
   }
+  return NextResponse.json(created.campaign)
 }

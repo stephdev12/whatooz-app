@@ -43,10 +43,7 @@ export async function middleware(request: NextRequest) {
   if (user && (pathname === '/login' || pathname === '/register')) {
     const next = request.nextUrl.searchParams.get('next')
     const safe = next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\')
-    const url = request.nextUrl.clone()
-    url.search = ''
-    url.pathname = safe ? next : '/dashboard/inbox'
-    return NextResponse.redirect(url)
+    return NextResponse.redirect(new URL(safe ? next : '/dashboard', request.nextUrl.origin))
   }
 
   return supabaseResponse

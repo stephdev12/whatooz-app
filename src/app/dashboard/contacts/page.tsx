@@ -133,7 +133,6 @@ export default function ContactsPage() {
           name: newName,
           phone: newPhone,
           email: newEmail,
-          status: 'ACTIVE'
         })
         .select()
         .single()
