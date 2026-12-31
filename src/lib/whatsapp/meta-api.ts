@@ -1404,6 +1404,34 @@ export async function sendProductCarousel(args: {
   })
 }
 
+/** Is the catalog on the number's profile, and can customers fill a cart? Meta's defaults: hidden, with a cart. */
+export async function getStorefront(args: { phoneNumberId: string; accessToken: string }): Promise<{ visible: boolean; cart: boolean }> {
+  const response = await fetch(`${META_API_BASE}/${args.phoneNumberId}/whatsapp_commerce_settings`, { headers: { Authorization: `Bearer ${args.accessToken}` } })
+  if (!response.ok) await throwMetaError(response, 'Meta refuse de lire ces réglages')
+  const settings = (await response.json()).data?.[0]
+  return { visible: settings?.is_catalog_visible ?? false, cart: settings?.is_cart_enabled ?? true }
+}
+
+export async function setStorefront(args: { phoneNumberId: string; accessToken: string; visible?: boolean; cart?: boolean }): Promise<void> {
+  const query = new URLSearchParams()
+  if (args.visible !== undefined) query.set('is_catalog_visible', String(args.visible))
+  if (args.cart !== undefined) query.set('is_cart_enabled', String(args.cart))
+  const response = await fetch(`${META_API_BASE}/${args.phoneNumberId}/whatsapp_commerce_settings?${query}`, { method: 'POST', headers: { Authorization: `Bearer ${args.accessToken}` } })
+  if (!response.ok) await throwMetaError(response, 'Meta refuse ce réglage')
+}
+
+/** A question answered with one tap: buttons up to three choices, a list up to ten. */
+export async function sendChoices(args: { phoneNumberId: string; accessToken: string; to: string; bodyText: string; button?: string; choices: { id: string; label: string }[] }): Promise<MetaSendResult> {
+  const body = { text: args.bodyText.slice(0, 1024) }
+  const rows = args.choices.slice(0, 10).map((c) => ({ id: c.id, title: c.label.slice(0, 20) }))
+  return sendInteractive(
+    args,
+    rows.length <= 3
+      ? { type: 'button', body, action: { buttons: rows.map((reply) => ({ type: 'reply', reply })) } }
+      : { type: 'list', body, action: { button: (args.button || 'Choisir').slice(0, 20), sections: [{ title: 'Choix', rows }] } }
+  )
+}
+
 /** Asks for the number of someone who hides it: one tap shares it. */
 export async function sendContactRequest(args: { phoneNumberId: string; accessToken: string; to: string; bodyText: string }): Promise<MetaSendResult> {
   return sendInteractive(args, { type: 'request_contact_info', body: { text: args.bodyText }, action: { name: 'request_contact_info' } })

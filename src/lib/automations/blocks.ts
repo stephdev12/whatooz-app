@@ -93,6 +93,21 @@ const productIds = (d: Data): string[] => {
 }
 export { productIds }
 
+export interface Choice {
+  id: string
+  label: string
+}
+export const choicesOf = (d: Data): Choice[] => (Array.isArray(payload(d).choices) ? payload(d).choices : [])
+export const newChoice = (label = ''): Choice => ({ id: `c_${Math.random().toString(36).slice(2, 10)}`, label })
+
+const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+/** Where a reply leads after a question with choices: tapped, typed by name, or by its number. */
+export function replyPath(node: { id: string; data: Data }, edges: { source: string; target: string; sourceHandle?: string | null }[], text: string) {
+  const said = plain(text)
+  const choice = choicesOf(node.data).find((c, i) => c.label.trim() === text.trim() || (said && (said === plain(c.label) || said === String(i + 1))))
+  return { known: Boolean(choice), next: edges.filter((e) => e.source === node.id && e.sourceHandle === (choice?.id ?? 'other')).map((e) => e.target) }
+}
+
 const waits: Block['exits'] = () => [['next', 'Réponse'], ['timeout', 'Sans réponse']]
 
 export const BLOCKS: Block[] = [
@@ -108,6 +123,18 @@ export const BLOCKS: Block[] = [
     make: () => action('send_message', { text: '' }),
     summary: (d) => quote(payload(d).text ?? d.text),
     missing: (d) => !(payload(d).text ?? d.text)?.trim() && 'Écrivez le message',
+  },
+  {
+    key: 'send:choices', type: 'actionNode', sub: 'send_choices', label: 'Question à choix', hint: 'Des boutons, un chemin pour chacun', icon: 'list', tone: 'amber', group: 'send', words: 'bouton menu liste reponse',
+    make: () => action('send_choices', { text: '', choices: [newChoice(), newChoice()] }, { timeoutMinutes: 1440, saveAs: 'choix' }),
+    summary: (d) => quote(payload(d).text),
+    missing: (d) => {
+      const labels = choicesOf(d).map((c) => plain(c.label) || c.label.trim())
+      if (!payload(d).text?.trim()) return 'Écrivez la question'
+      if (!labels.length || labels.some((l) => !l)) return 'Écrivez chaque choix'
+      return new Set(labels).size < labels.length && 'Deux choix sont identiques'
+    },
+    exits: (d) => [...choicesOf(d).map((c, i): [string, string] => [c.id, c.label.trim() || `Choix ${i + 1}`]), ['other', 'Autre réponse'], ['timeout', 'Sans réponse']],
   },
   {
     key: 'send:template', type: 'actionNode', sub: 'send_template', label: 'Modèle', hint: 'Un modèle approuvé, même après 24 h', icon: 'template', tone: 'violet', group: 'send', words: 'template relance',
@@ -280,27 +307,33 @@ export function problemOf(nodes: BuilderNode[], edges: BuilderEdge[]): { nodeId?
 
 export const TILE = 64
 export const GAP = { x: 224, y: 190 }
-/** Distance between the middle of a step and its exits, when it has two */
+/** Half the distance between two exits */
 export const EXIT = 18
+/** A step grows with its exits */
+export const heightOf = (node: BuilderNode) => Math.max(TILE, (exitsOf(node)?.length ?? 1) * 2 * EXIT - 8)
+/** Distance to the next column: more room when many exits have to be read */
+export const reach = (node: BuilderNode) => GAP.x + ((exitsOf(node)?.length ?? 0) > 2 ? 110 : 0)
 
-/** Left to right, one row per branch. The first branch leaves straight, the other goes under. */
+/** Left to right, one row per branch. The first branch leaves straight, the others go under. */
 export function arrange(nodes: BuilderNode[], edges: BuilderEdge[]): BuilderNode[] {
   const place = new Map<string, { x: number; y: number }>()
   let row = 0
-  const lay = (id: string, depth: number, shift: number) => {
+  const lay = (id: string, x: number, shift: number) => {
     const node = nodes.find((n) => n.id === id)
     if (!node || place.has(id)) return
-    place.set(id, { x: depth * GAP.x, y: row * GAP.y + shift })
+    place.set(id, { x, y: row * GAP.y + shift })
+    const below = row + Math.ceil((heightOf(node) - TILE) / GAP.y)
     const order = exitsOf(node)?.map(([exit]) => exit) ?? []
     const out = edges.filter((e) => e.source === id).sort((a, b) => order.indexOf(a.sourceHandle ?? '') - order.indexOf(b.sourceHandle ?? ''))
     let first = true
     for (const e of out) {
       if (place.has(e.target)) continue
       const exit = order.indexOf(e.sourceHandle ?? '')
-      if (!first || exit === 1) row++
+      if (!first || exit > 0) row++
       first = false
-      lay(e.target, depth + 1, order.length ? shift + (exit === 1 ? EXIT : -EXIT) : shift)
+      lay(e.target, x + reach(node), order.length ? shift + (exit > 0 ? EXIT : -EXIT) : shift)
     }
+    row = Math.max(row, below)
   }
   const roots = [...nodes.filter((n) => n.type === 'triggerNode'), ...nodes.filter((n) => !edges.some((e) => e.target === n.id))]
   for (const n of [...roots, ...nodes]) {

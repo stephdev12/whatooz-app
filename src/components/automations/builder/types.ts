@@ -13,6 +13,7 @@ export type TriggerType =
 
 export type ActionType =
   | 'send_message'
+  | 'send_choices'
   | 'send_template'
   | 'send_flow'
   | 'send_product'

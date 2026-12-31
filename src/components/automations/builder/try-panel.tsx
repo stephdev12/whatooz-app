@@ -17,7 +17,7 @@ import { useBuilder, type StepState } from './context'
 import { clean } from './graph'
 
 type Result = Awaited<ReturnType<typeof simulate>>
-type Line = { from: 'customer' | 'business' | 'note' | 'error'; text: string; button?: string }
+type Line = { from: 'customer' | 'business' | 'note' | 'error'; text: string; button?: string; choices?: string[] }
 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
 const START: Memory = { contact: { name: 'Awa Ndiaye', phone: '221770000000', tags: [] }, variables: {} }
@@ -96,7 +96,7 @@ export function TryPanel({ onStates }: { onStates: (states: Record<string, StepS
           ...graph,
           text: input.text ?? '',
           memory: memory.current,
-          ...(resuming && { resume: { kind: wait.kind, nextNodeIds: wait.nextNodeIds, timeoutNodeIds: wait.timeoutNodeIds, saveAs: wait.saveAs, timedOut: input.timedOut, answers: input.answers } }),
+          ...(resuming && { resume: { kind: wait.kind, nodeId: wait.nodeId, nextNodeIds: wait.nextNodeIds, timeoutNodeIds: wait.timeoutNodeIds, saveAs: wait.saveAs, timedOut: input.timedOut, answers: input.answers } }),
         },
       })
       memory.current = result.memory
@@ -139,7 +139,7 @@ export function TryPanel({ onStates }: { onStates: (states: Record<string, StepS
   }
   const show = (s: Shown) => {
     if (s.kind !== 'note') play('receive')
-    say({ from: s.kind === 'note' ? 'note' : 'business', text: s.text, button: s.button })
+    say({ from: s.kind === 'note' ? 'note' : 'business', text: s.text, button: s.button, choices: s.choices })
   }
 
   const startForm = type === 'flow_completed' ? (forms.find((f) => f.id === words)?.fields ?? []) : null
@@ -173,6 +173,11 @@ export function TryPanel({ onStates }: { onStates: (states: Record<string, StepS
             <div key={i} className={cn('flex', l.from === 'customer' ? 'animate-bubble-out justify-end' : 'animate-bubble-in')}>
               <div className={cn('max-w-[84%] overflow-hidden rounded-2xl text-[14px] leading-snug', l.from === 'customer' ? 'rounded-br-md bg-bubble-out' : 'rounded-bl-md bg-bubble-in')}>
                 <p className="whitespace-pre-wrap break-words px-3.5 py-2.5">{l.text}</p>
+                {l.choices?.map((c) => (
+                  <button key={c} type="button" disabled={i !== lines.length - 1 || !wait || busy} onClick={() => void go({ text: c, said: c })} className="block w-full border-t px-3.5 py-2.5 text-center text-[13.5px] font-medium text-brand transition-colors enabled:hover:bg-foreground/5 disabled:opacity-45">
+                    {c}
+                  </button>
+                ))}
                 {l.button && <p className="border-t px-3.5 py-2 text-center text-[13.5px] font-medium text-brand">{l.button}</p>}
               </div>
             </div>

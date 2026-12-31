@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { ExternalLink, MoreHorizontal } from 'lucide-react'
+import { StorefrontDialog } from '@/components/catalog/storefront'
 import { SECTIONS } from '@/components/shell/nav'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -40,6 +41,7 @@ export default function ProductsPage() {
   const [syncing, setSyncing] = useState(false)
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState<Product | null>(null)
+  const [showcase, setShowcase] = useState(false)
 
   const load = useCallback(async () => {
     if (!organizationId) return
@@ -83,6 +85,7 @@ export default function ProductsPage() {
           <>
             <Menu trigger={<Button variant="ghost" size="icon" aria-label="Plus"><MoreHorizontal className="size-5" /></Button>}>
               {isManager && <MenuItem onClick={() => void sync()}><Icon name="refresh" size={18} />Actualiser depuis Meta</MenuItem>}
+              {isManager && <MenuItem onClick={() => setShowcase(true)}><Icon name="cart" size={18} />Vitrine WhatsApp</MenuItem>}
               <MenuItem onClick={() => window.open(manage, '_blank', 'noopener')}><Icon name="edit" size={18} />Modifier chez Meta</MenuItem>
               <MenuItem onClick={() => { void navigator.clipboard.writeText(shop); notify.info('Lien copié') }}><Icon name="link" size={18} />Copier le lien de la boutique</MenuItem>
             </Menu>
@@ -127,6 +130,7 @@ export default function ProductsPage() {
           {!shown.length && <p className="py-14 text-center text-[14px] text-muted-foreground">Rien ne correspond.</p>}
         </>
       )}
+      {organizationId && <StorefrontDialog organizationId={organizationId} open={showcase} onOpenChange={setShowcase} />}
       <Dialog open={Boolean(open)} onOpenChange={() => setOpen(null)} title={open?.name || open?.retailer_id || ''} description={open ? priceOf(open) : undefined} footer={open?.url && <a href={open.url} target="_blank" rel="noopener noreferrer" className={buttonClass('secondary')}>Voir la page<ExternalLink className="size-3.5" /></a>}>
         {open?.image_url && <img src={open.image_url} alt={open.name ?? ''} className="max-h-80 w-full rounded-2xl bg-muted object-contain" />}
         {open?.description && <p className="mt-4 whitespace-pre-line text-[14.5px] leading-relaxed">{open.description}</p>}

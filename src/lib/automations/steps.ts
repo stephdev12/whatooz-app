@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import type { BuilderEdge, BuilderNode, TriggerType } from '@/components/automations/builder/types'
-import { arrange } from './blocks'
+import { arrange, choicesOf, newChoice } from './blocks'
 
 /**
  * Short written form of an automation, for AI connections: a trigger and a list of steps.
@@ -19,10 +19,11 @@ export const TRIGGERS: Record<string, TriggerType> = {
 export const StepSchema = z.object({
   id: z.string().min(1).max(40).describe('Nom court unique de l’étape, ex. "accueil"'),
   action: z.enum([
-    'message', 'modele', 'formulaire', 'lien_paiement', 'catalogue', 'ajouter_etiquette', 'retirer_etiquette',
+    'message', 'choix', 'modele', 'formulaire', 'lien_paiement', 'catalogue', 'ajouter_etiquette', 'retirer_etiquette',
     'assistant_ia', 'assigner', 'requete_http', 'condition', 'delai', 'attendre_reponse',
   ]),
   texte: z.string().optional().describe('message, formulaire, lien_paiement, catalogue : texte envoyé. assistant_ia : consigne. Variables : {{ contact.first_name }}, {{ contact.name }}, {{ message.text }}, {{ order.total }}, {{ variables.NOM }}, {{ flow.response.CHAMP }}'),
+  choix: z.array(z.object({ texte: z.string().trim().min(1).max(20), suite: z.string().optional().describe('id de l’étape de ce choix, ou "fin" (par défaut)') })).min(1).max(10).optional().describe('choix : question dans texte, puis 1 à 10 réponses à toucher (boutons jusqu’à 3, liste au-delà). suite de l’étape = chemin d’une autre réponse, sinon = aucune réponse à temps'),
   modele: z.string().optional().describe('modele : nom exact du modèle approuvé'),
   langue: z.string().optional().describe('modele : code langue, fr par défaut'),
   variables: z.array(z.string()).optional().describe('modele : valeurs de {{1}}, {{2}}… dans l’ordre'),
@@ -46,6 +47,7 @@ export type Step = z.infer<typeof StepSchema>
 
 const REQUIRED: Partial<Record<Step['action'], (keyof Step)[]>> = {
   message: ['texte'],
+  choix: ['texte', 'choix'],
   modele: ['modele'],
   formulaire: ['formulaire_id'],
   lien_paiement: ['montant'],
@@ -65,6 +67,8 @@ function nodeOf(s: Step): Pick<BuilderNode, 'type' | 'data'> {
   switch (s.action) {
     case 'message':
       return action('send_message', { text: s.texte })
+    case 'choix':
+      return action('send_choices', { text: s.texte, choices: (s.choix ?? []).map((c) => newChoice(c.texte)) }, { timeoutMinutes: s.minutes ?? 1440, saveAs: s.enregistrer_sous || 'choix' })
     case 'modele':
       return action(
         'send_template',
@@ -112,7 +116,7 @@ export function buildGraph(trigger: { type: string; valeur?: string }, steps: St
   for (const s of steps) {
     const missing = (REQUIRED[s.action] ?? []).filter((k) => s[k] === undefined || s[k] === '')
     if (missing.length) throw new Error(`Étape "${s.id}" (${s.action}) : il manque ${missing.join(', ')}.`)
-    for (const target of [s.suite, s.sinon]) {
+    for (const target of [s.suite, s.sinon, ...(s.choix ?? []).map((c) => c.suite)]) {
       if (target && target !== 'fin' && !byId.has(target)) throw new Error(`Étape "${s.id}" : l’étape "${target}" n’existe pas.`)
     }
   }
@@ -120,6 +124,7 @@ export function buildGraph(trigger: { type: string; valeur?: string }, steps: St
   const ids = steps.map(() => randomUUID())
   const triggerId = randomUUID()
   const edges: BuilderEdge[] = [{ id: randomUUID(), source: triggerId, target: ids[0], type: 'flow' }]
+  const nodes = steps.map((s, i) => ({ id: ids[i], position: { x: 0, y: 0 }, ...nodeOf(s) }) as BuilderNode)
   const placed = new Set<number>()
 
   const targetOf = (name: string | undefined, fallback: number | null) =>
@@ -129,17 +134,20 @@ export function buildGraph(trigger: { type: string; valeur?: string }, steps: St
     if (placed.has(index)) return
     placed.add(index)
     const s = steps[index]
-    const branches = s.action === 'condition' || s.action === 'attendre_reponse' || s.action === 'formulaire'
-    const main = targetOf(s.suite, index + 1 < steps.length ? index + 1 : null)
-    const other = branches ? targetOf(s.sinon, null) : null
-    const handle = s.action === 'condition' ? ['true', 'false'] : branches ? ['next', 'timeout'] : [null, null]
-    if (main !== null) {
-      edges.push({ id: randomUUID(), source: ids[index], sourceHandle: handle[0], target: ids[main], type: 'flow' })
-      connect(main)
-    }
-    if (other !== null) {
-      edges.push({ id: randomUUID(), source: ids[index], sourceHandle: handle[1], target: ids[other], type: 'flow' })
-      connect(other)
+    const follow = targetOf(s.suite, s.action === 'choix' || index + 1 >= steps.length ? null : index + 1)
+    const other = targetOf(s.sinon, null)
+    const ways: [exit: string | null, target: number | null][] =
+      s.action === 'condition'
+        ? [['true', follow], ['false', other]]
+        : s.action === 'choix'
+          ? [...choicesOf(nodes[index].data).map((c, i): [string, number | null] => [c.id, targetOf(s.choix![i].suite, null)]), ['other', follow], ['timeout', other]]
+          : s.action === 'attendre_reponse' || s.action === 'formulaire'
+            ? [['next', follow], ['timeout', other]]
+            : [[null, follow]]
+    for (const [exit, target] of ways) {
+      if (target === null) continue
+      edges.push({ id: randomUUID(), source: ids[index], sourceHandle: exit, target: ids[target], type: 'flow' })
+      connect(target)
     }
   }
   connect(0)
@@ -147,9 +155,9 @@ export function buildGraph(trigger: { type: string; valeur?: string }, steps: St
   const unreachable = steps.filter((_, i) => !placed.has(i)).map((s) => s.id)
   if (unreachable.length) throw new Error(`Étapes jamais atteintes : ${unreachable.join(', ')}. Reliez-les avec "suite" ou "sinon".`)
 
-  const nodes: BuilderNode[] = [
+  const all: BuilderNode[] = [
     { id: triggerId, type: 'triggerNode', position: { x: 0, y: 0 }, data: { triggerType, triggerValue: trigger.valeur ?? '' } as any },
-    ...steps.map((s, i) => ({ id: ids[i], position: { x: 0, y: 0 }, ...nodeOf(s) }) as BuilderNode),
+    ...nodes,
   ]
-  return { nodes: arrange(nodes, edges), edges, triggerType, triggerValue: trigger.valeur ?? '' }
+  return { nodes: arrange(all, edges), edges, triggerType, triggerValue: trigger.valeur ?? '' }
 }

@@ -2,6 +2,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { getSubscriptionState } from '@/lib/quota'
+import { replyPath } from './blocks'
 import { executeAutomationWorkflow, type WorkflowEngineConfig } from './workflow-engine'
 import type { WorkflowExecutionContext, WorkflowPause } from '@/components/automations/builder/types'
 
@@ -238,7 +239,7 @@ export async function resumeFromIncoming(input: {
 
   const { data } = await supabaseAdmin
     .from('workflow_waits')
-    .select('id')
+    .select('id, node_id, automation_id')
     .eq('conversation_id', input.conversationId)
     .eq('kind', 'reply')
     .eq('status', 'waiting')
@@ -246,14 +247,22 @@ export async function resumeFromIncoming(input: {
     .limit(1)
     .maybeSingle()
   if (!data) return false
+  const { data: automation } = await supabaseAdmin.from('automations').select('nodes, edges').eq('id', data.automation_id).maybeSingle()
+  const question = (automation?.nodes as any[] | undefined)?.find((n) => n.id === data.node_id && n.data?.actionType === 'send_choices')
+  const path = question && replyPath(question, (automation!.edges as any[]) ?? [], input.text ?? '')
+  // Something else than a choice, with nothing planned for it: the question stays open
+  // and the message goes on to the keywords, then to the assistant
+  if (path && !path.known && !path.next.length) return false
   wait = await claim(data.id)
   if (!wait) return false
+  if (path) wait.next_node_ids = path.next
 
   await resumeWait(wait, 'next', (ctx) => {
     ctx.message = input.message ?? { text: input.text }
     if (wait.save_as) ctx.variables = { ...(ctx.variables ?? {}), [wait.save_as]: input.text ?? '' }
   })
-  return true
+  // A choice that leads nowhere yet does not leave the customer without an answer
+  return !path || path.next.length > 0
 }
 
 /** Scheduler: resumes finished delays and fires timeouts. */

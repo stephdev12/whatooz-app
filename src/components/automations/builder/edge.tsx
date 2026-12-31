@@ -10,9 +10,12 @@ import { useBuilder } from './context'
 export function StepEdge({ id, source, target, sourceHandleId, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition }: EdgeProps) {
   const { nodes, states, spot, canEdit, addAt, unlink } = useBuilder()
   const from = nodes.find((n) => n.id === source)
-  const label = from && exitsOf(from)?.find(([exit]) => exit === sourceHandleId)?.[1]
+  const exits = from ? exitsOf(from) : null
+  const rank = exits?.findIndex(([exit]) => exit === sourceHandleId) ?? -1
+  const label = exits?.[rank]?.[1]
   const room = targetX - sourceX
-  const bend = room > 70 ? (label ? Math.max(sourceX + 116, targetX - 26) : sourceX + room / 2) : undefined
+  const bend = room > 70 ? // Clear of the names in the next column, and each exit turns a little before the one above it
+  (label ? Math.max(sourceX + 108, targetX - 48 - 8 * rank) : sourceX + room / 2) : undefined
   const [path] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 18, centerX: bend })
   const flat = Math.abs(targetY - sourceY) < 44
   const waiting = spot && 'edge' in spot && spot.edge === id
@@ -26,7 +29,7 @@ export function StepEdge({ id, source, target, sourceHandleId, sourceX, sourceY,
       <EdgeLabelRenderer>
         {label && (
           <span className="pointer-events-none absolute left-0 top-0" style={at(sourceX + 12, sourceY)}>
-            <span className={cn('block -translate-y-1/2 whitespace-nowrap rounded-full bg-background px-2 text-[12px] font-medium', passed ? 'text-success' : 'text-muted-foreground')}>{label}</span>
+            <span className={cn('block -translate-y-1/2 truncate rounded-full bg-background px-2 text-[12px] font-medium', passed ? 'text-success' : 'text-muted-foreground')} style={{ maxWidth: Math.max(96, (bend ?? targetX) - sourceX - 20) }}>{label}</span>
           </span>
         )}
         {canEdit && (

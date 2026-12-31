@@ -8,6 +8,7 @@ import {
   sendProductCarousel,
   sendProductListMessage,
   sendCatalogMessage,
+  sendChoices,
 } from '@/lib/whatsapp/meta-api'
 import { BuilderNode, BuilderEdge, WorkflowExecutionContext } from '@/components/automations/builder/types'
 import { createOrderPayment } from '@/lib/payments/order-payment'
@@ -17,7 +18,7 @@ import { replyWithAssistant } from '@/lib/ai/auto-reply'
 import { resolveTemplate } from '@/lib/campaigns/send'
 import { buildTemplateComponents, missingFields, renderTemplate, type Filling } from '@/lib/templates/fill'
 import { eventSlot, notionId, notionProperties } from '@/lib/integrations/shapes'
-import { paymentAmount, productIds } from './blocks'
+import { choicesOf, paymentAmount, productIds } from './blocks'
 import {
   getGoogleAccessToken,
   parseSpreadsheetId,
@@ -275,6 +276,15 @@ export async function executeActionNode(
         console.error('[Workflow Engine] Failed to log outbound message in DB:', err)
       }
 
+      return res
+    }
+
+    case 'send_choices': {
+      const text = interpolateVariables(payload.text || '', context).trim()
+      const choices = choicesOf(data).filter((c) => c.label.trim())
+      if (!text || !choices.length) throw new Error('Écrivez la question et ses choix')
+      const res = await sendChoices({ phoneNumberId: config.phoneNumberId, accessToken: config.accessToken, to: recipientPhone, bodyText: text, button: payload.button, choices })
+      await logOutboundMessage(context, `${text}\n\n${choices.map((c) => `• ${c.label.trim()}`).join('\n')}`, 'text', res.messageId).catch((err) => console.error('[Workflow Engine] log failed', err))
       return res
     }
 
@@ -1343,7 +1353,17 @@ export async function executeAutomationWorkflow(
 
         const actionData = node.data as any
         const { next, timeout } = targetsOf(node.id)
-        if (actionData.actionType === 'send_flow' && actionData.waitForResponse !== false && next.length > 0) {
+        if (actionData.actionType === 'send_choices') {
+          // The path depends on the reply: see replyPath
+          context.pauses.push({
+            kind: 'reply',
+            nodeId: node.id,
+            resumeAt: minutesFromNow(Number(actionData.timeoutMinutes) || 24 * 60),
+            saveAs: actionData.saveAs || undefined,
+            nextNodeIds: next,
+            timeoutNodeIds: timeout,
+          })
+        } else if (actionData.actionType === 'send_flow' && actionData.waitForResponse !== false && next.length > 0) {
           // Durable wait: the rest of this branch runs when the customer submits the Flow
           context.pauses.push({
             kind: 'flow_response',

@@ -1,6 +1,9 @@
 import { after } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { replyWithAssistant } from '@/lib/ai/auto-reply'
+import { decrypt } from '@/lib/whatsapp/encryption'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
+import { markAsRead } from '@/lib/whatsapp/meta-api'
 import { getAssistantSettings, HUMAN_TAKEOVER_MS, resolveModelAccess } from '@/lib/ai/settings'
 
 /** A member's user_id, the assistant, or nobody in particular */
@@ -30,4 +33,22 @@ export function answerIfWaiting(c: { id: string; organization_id: string; contac
   after(() =>
     replyWithAssistant({ organizationId: c.organization_id, conversationId: c.id, contactId, phoneNumberId, customerPhone: c.contact_phone, messageType: 'text' }).catch((e) => console.error('[Assistant] answer after assignment failed', e))
   )
+}
+
+/** Blue ticks for the customer once someone has the conversation on screen. Meta marks the earlier messages too, within 30 days. */
+export async function showRead(c: { id: string; organization_id: string; phone_number_id: string | null }) {
+  const { data: last } = await supabaseAdmin
+    .from('messages')
+    .select('wamid')
+    .eq('conversation_id', c.id)
+    .eq('direction', 'inbound')
+    .not('wamid', 'is', null)
+    .gt('created_at', new Date(Date.now() - 30 * 86_400_000).toISOString())
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (!last?.wamid || !c.phone_number_id) return
+  const config: any = await getWhatsAppConfig({ organizationId: c.organization_id, phoneNumberId: c.phone_number_id, select: 'access_token_encrypted, phone_number_id' })
+  if (!config?.access_token_encrypted) return
+  await markAsRead({ phoneNumberId: config.phone_number_id, accessToken: decrypt(config.access_token_encrypted), messageId: last.wamid })
 }

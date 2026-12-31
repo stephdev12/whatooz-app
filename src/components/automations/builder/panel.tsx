@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
+import { Plus, X } from 'lucide-react'
 import { Button, buttonClass } from '@/components/ui/button'
 import { FileField } from '@/components/ui/file-field'
 import { Icon } from '@/components/ui/icon'
@@ -14,13 +15,12 @@ import { TokenField } from '@/components/ui/token-field'
 import { ProductGrid } from '@/components/catalog/product-grid'
 import { bodyOf, templateTitle, useApprovedTemplates } from '@/components/inbox/template-picker'
 import { useLoaded } from '@/hooks/use-loaded'
-import { blockOf, BLOCKS, CONDITION_OPERATORS, duration, needsValue, paymentAmount, productIds, tokenLabel } from '@/lib/automations/blocks'
+import { blockOf, BLOCKS, choicesOf, CONDITION_OPERATORS, duration, needsValue, newChoice, paymentAmount, productIds, tokenLabel, type Choice } from '@/lib/automations/blocks'
 import { api } from '@/lib/api'
-import { formatMoney, formatPhone } from '@/lib/format'
+import { formatPhone } from '@/lib/format'
 import { play } from '@/lib/sound'
 import { createClient } from '@/lib/supabase/client'
 import { templateFields, type Filling } from '@/lib/templates/fill'
-import { cn } from '@/lib/utils'
 import { useBuilder } from './context'
 import { Duration, Pick, WordList, Words } from './fields'
 import { BlockRow } from './picker'
@@ -127,6 +127,41 @@ const Message = ({ d, p, setP }: FormProps) => (
     <Words label="Message" rows={6} placeholder="Bonjour, comment puis-je vous aider ?" value={p.text ?? d.text ?? ''} onChange={(text) => setP({ text })} />
   </Line>
 )
+
+function Choices({ d, p, set, setP }: FormProps) {
+  const choices = choicesOf(d)
+  const change = (next: Choice[]) => setP({ choices: next })
+  return (
+    <>
+      <Line label="Question">
+        <Words label="Question" rows={3} placeholder="Comment puis-je vous aider ?" value={p.text ?? ''} onChange={(text) => setP({ text })} />
+      </Line>
+      <Line label="Choix" hint={choices.length > 3 ? 'Au-delà de trois, WhatsApp les range dans une liste à ouvrir.' : 'Chaque choix ouvre son propre chemin.'}>
+        <div className="space-y-2">
+          {choices.map((c, i) => (
+            <div key={c.id} className="relative animate-in-up">
+              <Input aria-label={`Choix ${i + 1}`} maxLength={20} placeholder={['Voir les articles', 'Suivre ma commande', 'Parler à quelqu’un'][i] ?? `Choix ${i + 1}`} value={c.label} onChange={(e) => change(choices.map((x) => (x.id === c.id ? { ...x, label: e.target.value } : x)))} className="pr-11" />
+              {choices.length > 1 && (
+                <button type="button" aria-label={`Retirer le choix ${i + 1}`} onClick={() => { play('off'); change(choices.filter((x) => x.id !== c.id)) }} className="press absolute inset-y-0 right-1 my-auto flex size-9 items-center justify-center rounded-full text-muted-foreground hover:text-foreground">
+                  <X className="size-4" />
+                </button>
+              )}
+            </div>
+          ))}
+          {choices.length < 10 && <Button variant="secondary" size="sm" onClick={() => { play('on'); change([...choices, newChoice()]) }}><Plus className="size-4" />Ajouter un choix</Button>}
+        </div>
+      </Line>
+      {choices.length > 3 && (
+        <Line label="Bouton de la liste">
+          <Input aria-label="Bouton de la liste" maxLength={20} placeholder="Choisir" value={p.button ?? ''} onChange={(e) => setP({ button: e.target.value })} />
+        </Line>
+      )}
+      <Line label="Attendre au plus">
+        <Duration value={Number(d.timeoutMinutes) || 1440} onChange={(timeoutMinutes) => set({ timeoutMinutes })} presets={[30, 180, 1440, 4320]} />
+      </Line>
+    </>
+  )
+}
 
 function Template({ d, p, set, setP }: FormProps) {
   const { organizationId, tokens } = useBuilder()
@@ -374,6 +409,7 @@ function Assign({ d, p, set }: FormProps) {
 
 const FORMS: Record<string, (props: FormProps) => React.ReactNode> = {
   'send:message': Message,
+  'send:choices': Choices,
   'send:template': Template,
   'send:form': Form,
   'send:assistant': Assistant,

@@ -4,10 +4,10 @@ import { memo } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { Check, Plus, X } from 'lucide-react'
 import { Icon } from '@/components/ui/icon'
-import { blockOf, EXIT, exitsOf, missingOf, TILE, titleOf } from '@/lib/automations/blocks'
+import { blockOf, exitsOf, heightOf, missingOf, TILE, titleOf } from '@/lib/automations/blocks'
 import { cn } from '@/lib/utils'
 import { useBuilder } from './context'
-import { openExits } from './graph'
+import { exitPoint, openExits } from './graph'
 import type { BuilderNode } from './types'
 
 const dot = '!size-2.5 !min-w-0 !min-h-0 !border-2 !border-background !bg-[color-mix(in_oklab,var(--foreground)_32%,var(--background))]'
@@ -24,8 +24,8 @@ export const StepNode = memo(function StepNode({ id, type, data }: NodeProps<Bui
   const active = selected === id || (spot && 'source' in spot && spot.source === id)
 
   return (
-    <div className="relative" style={{ width: TILE, height: TILE }}>
-      {type !== 'triggerNode' && <Handle type="target" position={Position.Left} className={dot} isConnectable={canEdit} />}
+    <div className="relative" style={{ width: TILE, height: heightOf(node) }}>
+      {type !== 'triggerNode' && <Handle type="target" position={Position.Left} style={{ top: TILE / 2 }} className={dot} isConnectable={canEdit} />}
       <button
         type="button"
         onClick={() => select(id)}
@@ -54,16 +54,15 @@ export const StepNode = memo(function StepNode({ id, type, data }: NodeProps<Bui
         {(missing || summary) && <p className={cn('mt-0.5 line-clamp-2 text-[12px] leading-snug', missing ? 'text-warning' : 'text-muted-foreground')}>{missing || summary}</p>}
       </div>
 
-      {(exits ?? ([[null, null]] as [string | null, string | null][])).map(([exit], i) => (
-        <Handle key={exit ?? 'out'} id={exit ?? undefined} type="source" position={Position.Right} isConnectable={canEdit} className={dot} style={exits ? { top: TILE / 2 + (i ? EXIT : -EXIT) } : undefined} />
+      {(exits ?? ([[null, null]] as [string | null, string | null][])).map(([exit]) => (
+        <Handle key={exit ?? 'out'} id={exit ?? undefined} type="source" position={Position.Right} isConnectable={canEdit} className={dot} style={{ top: TILE / 2 + exitPoint(node, exit) }} />
       ))}
 
       {canEdit &&
         openExits(node, edges).map(([exit, label]) => {
           const waiting = spot && 'source' in spot && spot.source === id && (spot.exit ?? null) === exit
-          const lane = exits ? (exits.findIndex(([x]) => x === exit) ? EXIT : -EXIT) : 0
           return (
-            <span key={exit ?? 'out'} className="absolute left-full flex h-7 -translate-y-1/2 items-center" style={{ top: TILE / 2 + lane }}>
+            <span key={exit ?? 'out'} className="absolute left-full flex h-7 -translate-y-1/2 items-center" style={{ top: TILE / 2 + exitPoint(node, exit) }}>
               <span className="h-px w-6 bg-foreground/25" />
               <button
                 type="button"
@@ -76,7 +75,7 @@ export const StepNode = memo(function StepNode({ id, type, data }: NodeProps<Bui
                 )}
               >
                 <Plus className="size-4" />
-                {label}
+                {label && <span className="max-w-[120px] truncate">{label}</span>}
               </button>
             </span>
           )

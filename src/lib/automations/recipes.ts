@@ -25,6 +25,16 @@ export const RECIPES: Recipe[] = [
     ],
   },
   {
+    id: 'menu', name: 'Proposer un menu', hint: 'Trois boutons, trois chemins', icon: 'list', tone: 'violet',
+    trigger: { type: 'mot_cle', valeur: 'bonjour, bonsoir, salut, menu' },
+    steps: [
+      { id: 'a', action: 'choix', texte: 'Bonjour {{ contact.first_name }} ! Que souhaitez-vous faire ?', choix: [{ texte: 'Voir les articles', suite: 'b' }, { texte: 'Horaires', suite: 'c' }, { texte: 'Parler à quelqu’un', suite: 'd' }] },
+      { id: 'b', action: 'catalogue', texte: 'Voici tous nos articles.', suite: 'fin' },
+      { id: 'c', action: 'message', texte: 'Nous sommes ouverts du lundi au samedi, de 9 h à 19 h.', suite: 'fin' },
+      { id: 'd', action: 'message', texte: 'D’accord, une personne de l’équipe vous répond très vite.', suite: 'fin' },
+    ],
+  },
+  {
     id: 'prix', name: 'Répondre aux demandes de prix', hint: 'Mots « prix », « tarif », « combien »', icon: 'money', tone: 'green',
     trigger: { type: 'mot_cle', valeur: 'prix, tarif, combien' },
     steps: [

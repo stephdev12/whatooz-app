@@ -6,7 +6,7 @@ import { buildTemplateComponents, renderTemplate, type Filling } from '@/lib/tem
 import { formFields, type FormField } from '@/lib/whatsapp/flows/fields'
 import { getFlow } from '@/lib/whatsapp/flows/service'
 import type { BuilderEdge, BuilderNode, WorkflowExecutionContext, WorkflowPause } from '@/components/automations/builder/types'
-import { paymentAmount, productIds } from './blocks'
+import { choicesOf, paymentAmount, productIds, replyPath } from './blocks'
 import { executeAutomationWorkflow, interpolateVariables, resolveAmount } from './workflow-engine'
 
 /** What the customer would see, or what would happen, for one step. */
@@ -14,6 +14,7 @@ export interface Shown {
   kind: 'message' | 'form' | 'payment' | 'products' | 'note'
   text: string
   button?: string
+  choices?: string[]
   fields?: FormField[]
 }
 
@@ -27,6 +28,12 @@ async function pretend(node: BuilderNode, context: WorkflowExecutionContext): Pr
       const text = say(p.text ?? d.text)
       if (!text) throw new Error('Le message est vide')
       return { kind: 'message', text }
+    }
+    case 'send_choices': {
+      const text = say(p.text)
+      const choices = choicesOf(d).map((c) => c.label.trim()).filter(Boolean)
+      if (!text || !choices.length) throw new Error('Écrivez la question et ses choix')
+      return { kind: 'message', text, choices }
     }
     case 'send_template': {
       const name = p.templateName || p.template_name || d.templateName || d.templateId
@@ -106,7 +113,7 @@ export async function simulate(input: {
   edges: BuilderEdge[]
   text: string
   memory: Memory
-  resume?: Pick<WorkflowPause, 'nextNodeIds' | 'timeoutNodeIds' | 'saveAs' | 'kind'> & { timedOut?: boolean; answers?: Record<string, unknown> }
+  resume?: Pick<WorkflowPause, 'nodeId' | 'nextNodeIds' | 'timeoutNodeIds' | 'saveAs' | 'kind'> & { timedOut?: boolean; answers?: Record<string, unknown> }
 }) {
   const { resume, memory } = input
   const context: WorkflowExecutionContext = {
@@ -119,10 +126,12 @@ export async function simulate(input: {
     steps: {},
     logs: [],
   }
+  const question = !resume?.timedOut && input.nodes.find((n) => n.id === resume?.nodeId && (n.data as any).actionType === 'send_choices')
+  const next = question ? replyPath(question, input.edges, input.text).next : resume?.nextNodeIds
   await executeAutomationWorkflow({ id: 'essai', name: 'essai', nodes: input.nodes, edges: input.edges }, context, { accessToken: '', phoneNumberId: '' }, {
     act: pretend,
     simulated: true,
-    ...(resume && { startNodeIds: resume.timedOut ? resume.timeoutNodeIds : resume.nextNodeIds }),
+    ...(resume && { startNodeIds: resume.timedOut ? resume.timeoutNodeIds : next }),
   })
   return {
     steps: context.logs.map((l) => ({ nodeId: l.nodeId, status: l.status, error: l.error, shown: l.nodeType === 'actionNode' && l.status === 'success' ? (l.output as Shown) : undefined, result: l.output?.result as boolean | undefined })),

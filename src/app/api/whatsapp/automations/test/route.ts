@@ -19,7 +19,7 @@ const Body = Graph.extend({
     flowResponse: values.optional(),
   }),
   resume: z
-    .object({ kind: z.enum(['delay', 'reply', 'flow_response']), nextNodeIds: ids, timeoutNodeIds: ids, saveAs: z.string().optional(), timedOut: z.boolean().optional(), answers: values.optional() })
+    .object({ kind: z.enum(['delay', 'reply', 'flow_response']), nodeId: z.string(), nextNodeIds: ids, timeoutNodeIds: ids, saveAs: z.string().optional(), timedOut: z.boolean().optional(), answers: values.optional() })
     .optional(),
 })
 

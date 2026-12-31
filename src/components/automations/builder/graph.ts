@@ -1,5 +1,5 @@
 import type { Token } from '@/components/ui/token-field'
-import { arrange, blockOf, exitsOf, EXIT, GAP, TOKENS, tokenLabel, type Block } from '@/lib/automations/blocks'
+import { arrange, blockOf, exitsOf, EXIT, GAP, heightOf, reach, TILE, TOKENS, tokenLabel, type Block } from '@/lib/automations/blocks'
 import type { FormOption, Spot } from './context'
 import type { BuilderEdge, BuilderNode } from './types'
 
@@ -32,20 +32,21 @@ const firstExit = (node: BuilderNode) => exitsOf(node)?.[0][0] ?? null
 export function exitPoint(node: BuilderNode, exit?: string | null) {
   const exits = exitsOf(node)
   const index = exits ? Math.max(0, exits.findIndex(([id]) => id === exit)) : -1
-  return index < 0 ? 0 : index === 0 ? -EXIT : EXIT
+  return index < 0 ? 0 : (2 * index - 1) * EXIT
 }
 
 function freePlace(nodes: BuilderNode[], x: number, y: number) {
-  while (nodes.some((n) => Math.abs(n.position.x - x) < 120 && Math.abs(n.position.y - y) < 130)) y += GAP.y
+  while (nodes.some((n) => Math.abs(n.position.x - x) < 120 && y > n.position.y - 130 && y < n.position.y + heightOf(n) - TILE + 130)) y += GAP.y
   return { x, y }
 }
 
 export function insert({ nodes, edges }: GraphState, block: Block, spot: Spot): GraphState & { id: string } {
   const node = { id: uid(), type: block.type, position: { x: 0, y: 0 }, data: block.make() } as BuilderNode
   // Two replies kept under the same name would replace each other
-  if (block.type === 'waitNode') {
+  const { saveAs } = node.data
+  if (saveAs) {
     const used = new Set(nodes.map((n) => n.data.saveAs))
-    for (let i = 2; used.has(node.data.saveAs); i++) node.data.saveAs = `reponse_${i}`
+    for (let i = 2; used.has(node.data.saveAs); i++) node.data.saveAs = `${saveAs}_${i}`
   }
   if ('edge' in spot) {
     const cut = edges.find((e) => e.id === spot.edge)
@@ -53,8 +54,8 @@ export function insert({ nodes, edges }: GraphState, block: Block, spot: Spot): 
     if (cut && target) {
       const pushed = after(cut.source, [cut, ...edges.filter((e) => e.source !== cut.source)])
       const source = nodes.find((n) => n.id === cut.source)!
-      node.position = { x: Math.max(source.position.x + GAP.x, target.position.x - (target.position.x - source.position.x > GAP.x * 1.7 ? GAP.x : 0)), y: target.position.y }
-      const need = node.position.x + GAP.x - target.position.x
+      node.position = { x: Math.max(source.position.x + reach(source), target.position.x - (target.position.x - source.position.x > GAP.x * 1.7 ? GAP.x : 0)), y: target.position.y }
+      const need = node.position.x + reach(node) - target.position.x
       return {
         id: node.id,
         nodes: [...nodes.map((n) => (need > 0 && pushed.has(n.id) ? { ...n, position: { ...n.position, x: n.position.x + need } } : n)), node],
@@ -65,7 +66,9 @@ export function insert({ nodes, edges }: GraphState, block: Block, spot: Spot): 
   const at = spot as { source: string; exit?: string | null }
   const source = nodes.find((n) => n.id === at.source)!
   const lane = exitPoint(source, at.exit)
-  node.position = freePlace(nodes, source.position.x + GAP.x, source.position.y + lane + (lane > 0 ? GAP.y : 0))
+  // The first exit goes straight, each other one a row lower
+  const rank = Math.max(0, exitsOf(source)?.findIndex(([exit]) => exit === at.exit) ?? 0)
+  node.position = freePlace(nodes, source.position.x + reach(source), source.position.y + (rank ? EXIT + rank * GAP.y : lane))
   return { id: node.id, nodes: [...nodes, node], edges: [...edges, link(source.id, node.id, at.exit)] }
 }
 
@@ -115,7 +118,7 @@ export function tokensAt(id: string | null, { nodes, edges }: GraphState, forms:
     const form = n.type === 'triggerNode' && d.triggerType === 'flow_completed' ? d.triggerValue : d.actionType === 'send_flow' ? d.flowId : null
     if (form) forms.find((f) => f.id === form)?.fields.forEach((f) => add(f.name, f.label))
     if (n.type === 'triggerNode' && ['order_created', 'payment_confirmed', 'payment_failed'].includes(d.triggerType)) add('order.total', 'Montant')
-    if (n.type === 'waitNode' && d.saveAs) add(d.saveAs)
+    if ((n.type === 'waitNode' || d.actionType === 'send_choices') && d.saveAs) add(d.saveAs)
     if (d.actionType === 'create_saspay_payment') add('payment_url')
     if (d.actionType === 'google_sheets' && d.actionPayload?.sheetsOperation === 'read_rows') add('sheet_found')
   }
@@ -130,6 +133,8 @@ export function clean({ nodes, edges }: GraphState): GraphState {
     nodes: nodes.map(({ id, type, position, data }) => ({ id, type, position: { x: Math.round(position.x), y: Math.round(position.y) }, data })),
     edges: edges
       .filter((e) => exits.has(e.source) && exits.has(e.target))
+      // The path of a choice taken out goes with it
+      .filter((e) => !exits.get(e.source)?.includes('other') || exits.get(e.source)!.includes(e.sourceHandle ?? ''))
       .map(({ id, source, target, sourceHandle }) => {
         const known = exits.get(source)
         return { id, source, target, sourceHandle: known ? (known.includes(sourceHandle ?? '') ? sourceHandle : known[0]) : null }

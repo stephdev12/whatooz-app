@@ -1,8 +1,8 @@
-import { NextResponse } from 'next/server'
+import { after, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { answerIfWaiting, holderChange } from '@/lib/conversations/assign'
+import { answerIfWaiting, holderChange, showRead } from '@/lib/conversations/assign'
 
 export const dynamic = 'force-dynamic'
 
@@ -46,6 +46,7 @@ export async function PATCH(request: Request) {
   if (!conversation) return NextResponse.json({ error: 'Conversation introuvable' }, { status: 404 })
 
   if (holder === 'assistant') answerIfWaiting(conversation)
+  if (read) after(() => showRead(conversation).catch((e) => console.error('[WhatsApp] read receipt failed', e)))
   if (contactName && conversation.contact_id) {
     await supabaseAdmin.from('contacts').update({ name: contactName }).eq('id', conversation.contact_id).eq('organization_id', g.ctx.orgId)
   }
