@@ -84,37 +84,65 @@ export type NormalizedStatus = 'paid' | 'failed' | 'pending'
 export interface CheckoutState {
   status: NormalizedStatus
   transactionId: string | null
-  /** Amount SasPay says it collected, or null when the response does not carry one. */
+  /** What SasPay really collected before its own fees, in the currency asked for. Null: SasPay could not confirm it. */
   amount: number | null
-  currency: string | null
 }
 
-const toAmount = (v: unknown) => {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
+const CFA = ['XOF', 'XAF'] // same value: both are pegged to the euro at the same rate
+const CONVERSION_GAP = 0.02 // rates move a little between the payment and this check
+
+/**
+ * Amount of a transaction, in the currency of the checkout. SasPay converts by itself when the payer
+ * uses another currency (cards are always in USD), so the amount is brought back with its own rate.
+ */
+export function collectedAmount(
+  transaction: { requested_amount?: unknown; currency?: unknown },
+  asked: { amount: number; currency: string },
+  rates: { from_currency?: string; to_currency?: string; rate?: unknown }[] = []
+): number | null {
+  const paid = Number(transaction.requested_amount || NaN)
+  const from = asked.currency.toUpperCase()
+  const to = String(transaction.currency ?? '').toUpperCase()
+  if (!Number.isFinite(paid) || !to) return null
+  if (to === from) return paid
+  const rate = CFA.includes(from) && CFA.includes(to) ? 1 : Number(rates.find((r) => r.from_currency === from && r.to_currency === to)?.rate)
+  if (!(rate > 0)) return null
+  const amount = paid / rate
+  return Math.abs(amount - asked.amount) <= asked.amount * CONVERSION_GAP ? asked.amount : Math.round(amount)
+}
+
+/** GET /payments/{id}/verify/ — the only answer that carries the amount. */
+async function readCollected(transactionId: string, asked: { amount: number; currency: string }) {
+  try {
+    const tx = await saspayRequest<any>(`/payments/${encodeURIComponent(transactionId)}/verify/`)
+    if (String(tx?.status).toUpperCase() !== 'SUCCESS' || tx?.flow_direction === 'OUTBOUND') return null
+    const direct = collectedAmount(tx, asked)
+    if (direct !== null || !tx?.currency) return direct
+    const rates = await saspayRequest<any>('/exchange-rates/?page_size=100')
+    return collectedAmount(tx, asked, rates?.results ?? [])
+  } catch (e) {
+    // A refusal will not change by asking again: a person decides. Anything else is retried later.
+    if (e instanceof SasPayError && e.status >= 400 && e.status < 500 && e.status !== 429) {
+      console.error(`[SasPay] amount of ${transactionId} refused:`, e.message)
+      return null
+    }
+    throw e
+  }
 }
 
 /**
  * GET /checkout-sessions/{id}/status/ — SasPay re-checks the gateway before answering,
- * so this is the trusted source for the payment state.
+ * so this is the trusted source for the payment state. It says nothing about the amount,
+ * which is read from the transaction itself.
  */
-export async function getCheckoutStatus(sessionId: string): Promise<CheckoutState> {
+export async function getCheckoutStatus(sessionId: string, asked: { amount: number; currency: string }): Promise<CheckoutState> {
   const raw = await saspayRequest<any>(`/checkout-sessions/${encodeURIComponent(sessionId)}/status/`)
   const s = String(raw?.status ?? '').toUpperCase()
   const t = String(raw?.transaction_status ?? '').toUpperCase()
-  const status: NormalizedStatus =
-    s === 'PAID' || t === 'SUCCESS'
-      ? 'paid'
-      : ['FAILED', 'CANCELLED', 'EXPIRED'].includes(s) || ['FAILED', 'CANCELLED'].includes(t)
-        ? 'failed'
-        : 'pending'
-  return {
-    status,
-    transactionId: raw?.transaction_id ?? null,
-    amount: toAmount(raw?.amount),
-    currency: raw?.currency ? String(raw.currency).toUpperCase() : null,
-  }
+  const transactionId: string | null = raw?.transaction_id ?? null
+  if (s === 'PAID' || t === 'SUCCESS') return { status: 'paid', transactionId, amount: transactionId ? await readCollected(transactionId, asked) : null }
+  const failed = ['FAILED', 'CANCELLED', 'EXPIRED'].includes(s) || ['FAILED', 'CANCELLED'].includes(t)
+  return { status: failed ? 'failed' : 'pending', transactionId, amount: null }
 }
 
 /**

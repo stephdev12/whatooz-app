@@ -53,7 +53,10 @@ test('an underpaid order is held for review and credits nothing', async () => {
   const { order, tx } = await pendingPayment({ total: 10000, session: 's2' })
   assert.equal(await settle(tx, 100), 'amount_mismatch')
   const cheap = await pendingPayment({ total: 10000, asked: 100, session: 's3' })
-  assert.equal(await settle(cheap.tx), 'amount_mismatch')
+  assert.equal(await settle(cheap.tx, 100), 'amount_mismatch')
+  const unknown = await pendingPayment({ total: 10000, session: 's3-unknown' })
+  assert.equal(await settle(unknown.tx), 'amount_mismatch')
+  assert.equal((await row(`select metadata->>'review_reason' r from payment_transactions where id='${unknown.tx}'`)).r, 'amount_unknown')
   assert.equal(await balance(), start)
   assert.equal((await row(`select payment_status s from orders where id='${order}'`)).s, 'REVIEW')
 })
@@ -94,6 +97,14 @@ test('a withdrawal leaves the balance once, and comes back when refused', async 
   assert.equal(await balance(), start - 1000)
   assert.equal(await pending(), 0)
   await assert.rejects(ask(start * 10), /INSUFFICIENT_FUNDS/)
+})
+
+test('a plan payment can be kept aside', async () => {
+  const plan = (await row(`select id from plans limit 1`))?.id
+  assert.ok(plan)
+  await db.exec(`insert into subscription_checkouts(session_id,organization_id,plan_id,amount) values('plan-1','${org}','${plan}',15000)`)
+  await db.exec(`update subscription_checkouts set status='review', paid_amount=100 where session_id='plan-1'`)
+  assert.equal((await row(`select status s from subscription_checkouts where session_id='plan-1'`)).s, 'review')
 })
 
 test('a payment under review is credited for what was really paid, once', async () => {

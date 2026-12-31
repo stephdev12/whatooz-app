@@ -48,7 +48,7 @@ export function TemplateButtons({ buttons, onChange, types, limit = 10, canEdit,
               <input
                 value={b.text}
                 readOnly={!canEdit}
-                maxLength={25}
+                maxLength={40}
                 aria-label={`Texte du bouton ${i + 1}`}
                 placeholder="Texte du bouton"
                 onFocus={() => onActivate(i)}

@@ -416,7 +416,7 @@ export const TOOLS: McpTool[] = [
       texte: z.string().min(1).max(1024),
       exemples: z.array(z.string()).optional().describe('Un exemple par variable, dans l’ordre'),
       pied: z.string().max(60).optional(),
-      boutons: z.array(z.object({ type: z.enum(['reponse', 'lien', 'appel']), texte: z.string().max(25), valeur: z.string().optional().describe('URL ou numéro') })).max(10).optional(),
+      boutons: z.array(z.object({ type: z.enum(['reponse', 'lien', 'appel']), texte: z.string().max(40), valeur: z.string().optional().describe('URL ou numéro') })).max(10).optional(),
       envoyer_a_meta: z.boolean().default(true),
     },
     run: async (a, c) => {

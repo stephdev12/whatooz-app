@@ -35,7 +35,7 @@ interface Space {
   monthly: number
 }
 interface Todo {
-  type: 'withdrawal' | 'review'
+  type: 'withdrawal' | 'review' | 'plan'
   id: string
   title: string
   detail: string
@@ -45,6 +45,8 @@ interface Todo {
 type View = 'todo' | State | 'all'
 const STATES: Record<State, { label: string; tone: 'green' | 'amber' | 'gray' }> = { paid: { label: 'Payant', tone: 'green' }, trial: { label: 'Essai', tone: 'amber' }, ended: { label: 'Terminé', tone: 'gray' } }
 const METHODS: Record<string, string> = { MTN: 'MTN MoMo', Orange: 'Orange Money' }
+
+const gap = (paid: unknown, due: number, currency: string) => (paid == null ? 'Montant non confirmé par SasPay' : `Reçu au lieu de ${formatMoney(due, currency)}`)
 
 export default function AdminPage() {
   const { user, loading } = useAuth()
@@ -66,7 +68,8 @@ export default function AdminPage() {
       setSpaces(overview.spaces)
       setTodos([
         ...money.withdrawals.map((w: any) => ({ type: 'withdrawal', id: w.id, title: w.organizations?.name ?? 'Espace supprimé', detail: `Retrait vers ${METHODS[w.method] ?? w.method ?? 'mobile money'} ${formatPhone(w.destination_phone)}, ${formatWhen(w.created_at)}`, amount: Number(w.amount), currency: w.currency })),
-        ...money.reviews.map((r: any) => ({ type: 'review', id: r.id, title: r.organizations?.name ?? 'Espace supprimé', detail: `Reçu au lieu de ${formatMoney(Number(r.orders?.total_amount ?? r.amount), r.currency)}, ${formatWhen(r.created_at)}`, amount: Number(r.metadata?.paid_amount ?? r.amount), currency: r.currency })),
+        ...money.reviews.map((r: any) => ({ type: 'review', id: r.id, title: r.organizations?.name ?? 'Espace supprimé', detail: `${gap(r.metadata?.paid_amount, Number(r.orders?.total_amount ?? r.amount), r.currency)}, ${formatWhen(r.created_at)}`, amount: Number(r.metadata?.paid_amount ?? r.amount), currency: r.currency })),
+        ...money.plans.map((p: any) => ({ type: 'plan', id: p.id, title: p.organizations?.name ?? 'Espace supprimé', detail: `Forfait ${p.plans?.name ?? ''}. ${gap(p.paid_amount, Number(p.amount), 'XOF')}, ${formatWhen(p.created_at)}`, amount: Number(p.paid_amount ?? p.amount), currency: 'XOF' })),
       ])
     } catch {
       setFailed(true)
@@ -100,6 +103,7 @@ export default function AdminPage() {
   const q = query.trim().toLowerCase()
   const shown = all.filter((s) => (view === 'all' || s.state === view) && (!q || [s.name, s.owner_name, s.owner_email].some((v) => v?.toLowerCase().includes(q))))
   const withdrawal = asking?.todo.type === 'withdrawal'
+  const plan = asking?.todo.type === 'plan'
 
   return (
     <Page title="Administration" back="/dashboard/settings">
@@ -137,7 +141,7 @@ export default function AdminPage() {
                     <span className="flex items-center gap-1 max-sm:w-full max-sm:pl-[37px]">
                       <span className="mr-1 text-[14.5px] font-semibold tabular-nums max-sm:mr-auto">{formatMoney(t.amount, t.currency)}</span>
                       <Button size="sm" variant="ghost" onClick={() => setAsking({ todo: t, accept: false })}>{t.type === 'withdrawal' ? 'Refuser' : 'Classer'}</Button>
-                      <Button size="sm" variant="secondary" onClick={() => setAsking({ todo: t, accept: true })}>{t.type === 'withdrawal' ? 'Payé' : 'Créditer'}</Button>
+                      <Button size="sm" variant="secondary" onClick={() => setAsking({ todo: t, accept: true })}>{t.type === 'withdrawal' ? 'Payé' : t.type === 'plan' ? 'Activer' : 'Créditer'}</Button>
                     </span>
                   </Row>
                 ))}
@@ -177,9 +181,9 @@ export default function AdminPage() {
       <Confirm
         open={Boolean(asking)}
         onOpenChange={() => setAsking(null)}
-        title={!asking ? '' : withdrawal ? (asking.accept ? 'Retrait payé ?' : 'Refuser le retrait ?') : asking.accept ? 'Créditer la boutique ?' : 'Classer sans créditer ?'}
-        description={!asking ? '' : `${asking.todo.title}, ${formatMoney(asking.todo.amount, asking.todo.currency)}. ${withdrawal ? (asking.accept ? 'Confirmez seulement si l’argent est déjà envoyé.' : 'La somme revient dans le solde de la boutique.') : asking.accept ? 'La commande passe en payée, frais déduits.' : 'La commande redevient à payer. Pensez à rembourser le client.'}`}
-        action={!asking ? '' : withdrawal ? (asking.accept ? 'Marquer payé' : 'Refuser') : asking.accept ? 'Créditer' : 'Classer'}
+        title={!asking ? '' : withdrawal ? (asking.accept ? 'Retrait payé ?' : 'Refuser le retrait ?') : asking.accept ? (plan ? 'Activer le forfait ?' : 'Créditer la boutique ?') : 'Classer sans créditer ?'}
+        description={!asking ? '' : `${asking.todo.title}, ${formatMoney(asking.todo.amount, asking.todo.currency)}. ${withdrawal ? (asking.accept ? 'Confirmez seulement si l’argent est déjà envoyé.' : 'La somme revient dans le solde de la boutique.') : plan ? (asking.accept ? 'Le forfait est ajouté pour 30 jours.' : 'Le forfait n’est pas ajouté. Pensez à rembourser.') : asking.accept ? 'La commande passe en payée, frais déduits.' : 'La commande redevient à payer. Pensez à rembourser le client.'}`}
+        action={!asking ? '' : withdrawal ? (asking.accept ? 'Marquer payé' : 'Refuser') : asking.accept ? (plan ? 'Activer' : 'Créditer') : 'Classer'}
         danger={Boolean(asking && !asking.accept)}
         loading={busy}
         onConfirm={() => void settle()}

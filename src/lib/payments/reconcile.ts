@@ -6,13 +6,17 @@ const PLATFORM_FEE = 0.025 // 2.5 % Whatooz fee on shop sales
 const PERIOD_MS = 30 * 24 * 60 * 60 * 1000
 const LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 
+const TX_COLUMNS = 'id, order_id, provider_transaction_id, amount, currency'
+type OrderTx = { id: string; order_id: string; provider_transaction_id: string; amount: number; currency: string | null }
+const orderState = (tx: OrderTx) => getCheckoutStatus(tx.provider_transaction_id, { amount: Number(tx.amount), currency: tx.currency || 'XOF' })
+
 /**
  * Applies a verified SasPay state to a shop order payment (payment_transactions row).
  * The money part runs in one SQL transaction (settle_order_payment): it checks that the
  * amount really collected covers the order and that a session is only used once.
  */
 async function applyOrderPayment(
-  tx: { id: string; order_id: string; provider_transaction_id: string },
+  tx: OrderTx,
   state: CheckoutState
 ) {
   if (state.status === 'pending') return false
@@ -22,7 +26,7 @@ async function applyOrderPayment(
     const { data: outcome, error } = await supabaseAdmin.rpc('settle_order_payment', {
       p_tx_id: tx.id,
       p_paid_amount: state.amount,
-      p_paid_currency: state.currency,
+      p_paid_currency: tx.currency || 'XOF',
       p_fee_rate: PLATFORM_FEE,
     })
     if (error) throw error
@@ -80,32 +84,37 @@ async function applyOrderPayment(
   return true
 }
 
-/** Applies a verified state to a subscription checkout (subscription_checkouts row). */
+/** Applies a verified state to a subscription checkout; tells what it became, or null when nothing changed. */
 async function applySubscriptionCheckout(
   row: { id: string; session_id: string; organization_id: string; plan_id: string; amount: number },
   state: CheckoutState
-) {
-  if (state.status === 'pending') return false
+): Promise<'paid' | 'failed' | 'review' | null> {
+  if (state.status === 'pending') return null
 
-  // Paid less than the plan price: keep it out of the way for a manual check
-  const short =
-    state.status === 'paid' &&
-    ((state.amount !== null && state.amount < Number(row.amount)) || (state.currency !== null && state.currency !== 'XOF'))
+  // Paid less than the plan price, or amount unknown: a person decides from the administration
+  const short = state.status === 'paid' && (state.amount === null || state.amount < Number(row.amount))
   const status = short ? 'review' : state.status
 
-  const { data: claimed } = await supabaseAdmin
+  const { data: claimed, error } = await supabaseAdmin
     .from('subscription_checkouts')
     .update({
       status,
       transaction_id: state.transactionId,
+      paid_amount: state.amount,
       paid_at: status === 'paid' ? new Date().toISOString() : null,
     })
     .eq('id', row.id)
     .eq('status', 'pending')
     .select('id')
-  if (short) console.warn(`[Reconcile] subscription checkout ${row.id}: amount paid is below the plan price`)
-  if (!claimed?.length || status !== 'paid') return !!claimed?.length
+  if (error) throw error
+  if (short) console.warn(`[Reconcile] subscription checkout ${row.id}: amount paid is ${state.amount ?? 'unknown'}, plan price ${row.amount}`)
+  if (!claimed?.length) return null
+  if (status === 'paid') await extendPlan(row)
+  return status
+}
 
+/** Adds 30 days of the plan to the workspace. */
+async function extendPlan(row: { session_id: string; organization_id: string; plan_id: string }) {
   const { data: sub } = await supabaseAdmin
     .from('subscriptions')
     .select('current_period_end')
@@ -126,24 +135,39 @@ async function applySubscriptionCheckout(
     { onConflict: 'organization_id' }
   )
   if (error) throw error
-  return true
+}
+
+/** Administration: a plan payment kept aside is accepted or closed, once. */
+export async function resolvePlanReview(id: string, accept: boolean) {
+  const { data: row, error } = await supabaseAdmin
+    .from('subscription_checkouts')
+    .update(accept ? { status: 'paid', paid_at: new Date().toISOString() } : { status: 'closed' })
+    .eq('id', id)
+    .eq('status', 'review')
+    .select('session_id, organization_id, plan_id')
+    .maybeSingle()
+  if (error) throw error
+  if (!row) return 'already_applied'
+  if (accept) await extendPlan(row)
+  return accept ? 'credited' : 'closed'
 }
 
 /** Re-checks one order right away (customer back on the shop). */
 export async function reconcileOrder(orderId: string) {
   const { data: txs } = await supabaseAdmin
     .from('payment_transactions')
-    .select('id, order_id, provider_transaction_id')
+    .select(TX_COLUMNS)
     .eq('order_id', orderId)
     .eq('provider', 'saspay')
     .eq('status', 'pending')
     .not('provider_transaction_id', 'is', null)
     .order('created_at', { ascending: false })
     .limit(3)
-  for (const tx of txs ?? []) await applyOrderPayment(tx, await getCheckoutStatus(tx.provider_transaction_id))
+  for (const tx of txs ?? []) await applyOrderPayment(tx, await orderState(tx))
 }
 
 const SUB_COLUMNS = 'id, session_id, organization_id, plan_id, amount'
+const planState = (row: { session_id: string; amount: number }) => getCheckoutStatus(row.session_id, { amount: Number(row.amount), currency: 'XOF' })
 
 /** Re-checks the pending subscription checkouts of one organization (billing return page). */
 export async function reconcileOrgSubscriptions(organizationId: string) {
@@ -154,13 +178,10 @@ export async function reconcileOrgSubscriptions(organizationId: string) {
     .eq('status', 'pending')
     .gte('created_at', new Date(Date.now() - LOOKBACK_MS).toISOString())
     .limit(5)
-  let paid = false
-  for (const row of rows ?? []) {
-    const state = await getCheckoutStatus(row.session_id)
-    const applied = await applySubscriptionCheckout(row, state)
-    if (applied && state.status === 'paid') paid = true
-  }
-  return { paid, pending: (rows?.length ?? 0) > 0 && !paid }
+  const results = []
+  for (const row of rows ?? []) results.push(await applySubscriptionCheckout(row, await planState(row)))
+  const paid = results.includes('paid')
+  return { paid, review: !paid && results.includes('review'), pending: !paid && results.includes(null) }
 }
 
 /**
@@ -175,7 +196,7 @@ export async function reconcilePendingPayments(limit = 50) {
 
   const { data: orderTxs } = await supabaseAdmin
     .from('payment_transactions')
-    .select('id, order_id, provider_transaction_id')
+    .select(TX_COLUMNS)
     .eq('provider', 'saspay')
     .eq('status', 'pending')
     .not('provider_transaction_id', 'is', null)
@@ -187,7 +208,7 @@ export async function reconcilePendingPayments(limit = 50) {
   for (const tx of orderTxs ?? []) {
     try {
       checked++
-      if (await applyOrderPayment(tx, await getCheckoutStatus(tx.provider_transaction_id))) applied++
+      if (await applyOrderPayment(tx, await orderState(tx))) applied++
     } catch (e) {
       console.error('[Reconcile] order tx', tx.id, e)
     }
@@ -204,7 +225,7 @@ export async function reconcilePendingPayments(limit = 50) {
   for (const row of subRows ?? []) {
     try {
       checked++
-      if (await applySubscriptionCheckout(row, await getCheckoutStatus(row.session_id))) applied++
+      if (await applySubscriptionCheckout(row, await planState(row))) applied++
     } catch (e) {
       console.error('[Reconcile] subscription checkout', row.id, e)
     }

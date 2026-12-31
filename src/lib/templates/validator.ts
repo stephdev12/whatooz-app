@@ -37,10 +37,11 @@ export function validateTemplate(t: TemplateDefinition): ValidationResult {
     buttons.forEach((b, i) => {
       const at = `${path}.${i}`
       if (b.type !== 'COPY_CODE' && !b.text?.trim()) fail(at, 'Écrivez le texte du bouton.')
-      if ((b.text?.length ?? 0) > 25) fail(at, 'Le texte d’un bouton est limité à 25 caractères.')
+      if ((b.text?.length ?? 0) > 40) fail(at, 'Le texte d’un bouton est limité à 40 caractères.')
       if (b.type === 'URL' && !/^https?:\/\/[^\s/]+\.[^\s]+$/i.test(b.url ?? '')) fail(at, 'Ajoutez l’adresse du lien, avec https://')
       if (b.type === 'PHONE_NUMBER' && !/^\+?\d{8,15}$/.test((b.phoneNumber ?? '').replace(/[\s.-]/g, ''))) fail(at, 'Ajoutez un numéro avec l’indicatif du pays.')
       if (b.type === 'COPY_CODE' && !b.example?.trim()) fail(at, 'Donnez un exemple de code.')
+      if (b.type === 'COPY_CODE' && (b.example?.length ?? 0) > 20) fail(at, 'Le code est limité à 20 caractères.')
       if (b.type === 'FLOW' && !b.flow?.flowId) fail(at, 'Choisissez un formulaire publié.')
     })
   }

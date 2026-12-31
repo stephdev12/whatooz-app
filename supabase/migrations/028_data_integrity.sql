@@ -116,16 +116,17 @@ BEGIN
     RETURN 'order_not_found';
   END IF;
 
-  -- Amount confirmed by the provider when it gives one, else the amount we asked it to collect
-  v_paid := COALESCE(p_paid_amount, v_tx.amount);
-  IF v_paid <= 0
+  -- Only an amount confirmed by the provider counts. Without one, a person decides.
+  v_paid := p_paid_amount;
+  IF v_paid IS NULL
+     OR v_paid <= 0
      OR v_paid < v_order.total_amount
      OR v_tx.amount < v_order.total_amount
      OR upper(COALESCE(p_paid_currency, v_tx.currency)) <> upper(v_order.currency) THEN
     UPDATE payment_transactions
        SET status = 'review', updated_at = NOW(),
            metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-             'review_reason', 'amount_mismatch', 'paid_amount', v_paid, 'order_amount', v_order.total_amount)
+             'review_reason', CASE WHEN v_paid IS NULL THEN 'amount_unknown' ELSE 'amount_mismatch' END, 'paid_amount', v_paid, 'order_amount', v_order.total_amount)
      WHERE id = v_tx.id;
     -- An order already paid another way stays paid
     UPDATE orders SET payment_status = 'REVIEW', updated_at = NOW() WHERE id = v_order.id AND payment_status <> 'PAID';
@@ -163,6 +164,12 @@ END;
 $$;
 REVOKE EXECUTE ON FUNCTION settle_order_payment(UUID, DECIMAL, TEXT, DECIMAL) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION settle_order_payment(UUID, DECIMAL, TEXT, DECIMAL) TO service_role;
+
+-- Plan payments: same rule, the amount really collected is kept and a gap goes to review
+ALTER TABLE subscription_checkouts ADD COLUMN IF NOT EXISTS paid_amount DECIMAL;
+ALTER TABLE subscription_checkouts DROP CONSTRAINT IF EXISTS subscription_checkouts_status_check;
+ALTER TABLE subscription_checkouts ADD CONSTRAINT subscription_checkouts_status_check
+  CHECK (status IN ('pending', 'paid', 'failed', 'review', 'closed'));
 
 -- 5. EACH META MESSAGE IS PROCESSED ONCE ------------------------------------
 CREATE TABLE IF NOT EXISTS processed_messages (

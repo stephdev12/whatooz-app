@@ -44,6 +44,7 @@ export default function BillingPage() {
           notify.done('Paiement reçu', 'Votre forfait est actif.')
           return load()
         }
+        if (r?.review) return void notify.info('Paiement en vérification', 'Nous vérifions le montant reçu, puis votre forfait est activé.')
         if (i === 0 && r?.pending) notify.info('Paiement en cours', 'Validez-le sur votre téléphone si ce n’est pas fait.')
         if (!r?.pending) return
         await new Promise((next) => setTimeout(next, 5000))
