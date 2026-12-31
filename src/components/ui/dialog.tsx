@@ -82,8 +82,8 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
 
 /** Question before something that cannot be undone. */
 export function Confirm({
-  open, onOpenChange, title, description, action, onConfirm, loading,
-}: Omit<Props, 'children' | 'footer' | 'className'> & { action: string; onConfirm: () => void; loading?: boolean }) {
+  open, onOpenChange, title, description, action, onConfirm, loading, danger = true,
+}: Omit<Props, 'children' | 'footer' | 'className'> & { action: string; onConfirm: () => void; loading?: boolean; danger?: boolean }) {
   return (
     <Dialog
       open={open}
@@ -96,7 +96,7 @@ export function Confirm({
           <button type="button" className={buttonClass('secondary')} onClick={() => onOpenChange(false)}>
             Annuler
           </button>
-          <button type="button" disabled={loading} className={buttonClass('destructive')} onClick={onConfirm}>
+          <button type="button" disabled={loading} className={buttonClass(danger ? 'destructive' : 'default')} onClick={onConfirm}>
             {action}
           </button>
         </>

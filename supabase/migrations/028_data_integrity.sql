@@ -127,13 +127,14 @@ BEGIN
            metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
              'review_reason', 'amount_mismatch', 'paid_amount', v_paid, 'order_amount', v_order.total_amount)
      WHERE id = v_tx.id;
-    UPDATE orders SET payment_status = 'REVIEW', updated_at = NOW() WHERE id = v_order.id;
+    -- An order already paid another way stays paid
+    UPDATE orders SET payment_status = 'REVIEW', updated_at = NOW() WHERE id = v_order.id AND payment_status <> 'PAID';
     RETURN 'amount_mismatch';
   END IF;
 
   IF v_order.payment_status = 'PAID' THEN
     UPDATE payment_transactions SET status = 'review', updated_at = NOW(),
-           metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('review_reason', 'order_already_paid')
+           metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('review_reason', 'order_already_paid', 'paid_amount', v_paid)
      WHERE id = v_tx.id;
     RETURN 'order_already_paid';
   END IF;

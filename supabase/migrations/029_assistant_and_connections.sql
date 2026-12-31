@@ -234,3 +234,28 @@ GRANT EXECUTE ON FUNCTION resolve_payment_review(UUID, BOOLEAN, DECIMAL) TO serv
 -- Shop colour: none until the merchant picks one
 ALTER TABLE organizations ALTER COLUMN theme_color DROP DEFAULT;
 UPDATE organizations SET theme_color = NULL WHERE theme_color = '#4f46e5';
+
+-- 7. PLATFORM OVERVIEW, for the administration page: one row per workspace -------
+CREATE OR REPLACE FUNCTION platform_overview()
+RETURNS JSONB LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.created_at DESC), '[]'::jsonb) FROM (
+    SELECT o.id, o.name, o.logo_url, o.created_at,
+           p.full_name AS owner_name, p.email AS owner_email,
+           (SELECT count(*) FROM organization_members m WHERE m.organization_id = o.id) AS members,
+           (SELECT count(*) FROM whatsapp_config w WHERE w.organization_id = o.id AND w.connected) AS numbers,
+           COALESCE(s.sales, 0) AS sales, COALESCE(s.sales_30d, 0) AS sales_30d, COALESCE(s.paid_orders, 0) AS paid_orders,
+           (SELECT max(c.last_message_at) FROM conversations c WHERE c.organization_id = o.id) AS last_message_at,
+           sub.status, sub.trial_ends_at, sub.current_period_end, pl.code AS plan_code
+      FROM organizations o
+      LEFT JOIN LATERAL (SELECT user_id FROM organization_members WHERE organization_id = o.id AND role = 'OWNER' ORDER BY created_at LIMIT 1) ow ON TRUE
+      LEFT JOIN profiles p ON p.user_id = ow.user_id
+      LEFT JOIN subscriptions sub ON sub.organization_id = o.id
+      LEFT JOIN plans pl ON pl.id = sub.plan_id
+      LEFT JOIN LATERAL (
+        SELECT sum(total_amount) AS sales, count(*) AS paid_orders,
+               sum(total_amount) FILTER (WHERE created_at > NOW() - INTERVAL '30 days') AS sales_30d
+          FROM orders WHERE organization_id = o.id AND payment_status = 'PAID') s ON TRUE
+  ) r;
+$$;
+REVOKE EXECUTE ON FUNCTION platform_overview() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION platform_overview() TO service_role;

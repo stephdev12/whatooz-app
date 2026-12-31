@@ -35,5 +35,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Non enregistré' }, { status: 500 })
   }
   if (data === 'already_applied') return NextResponse.json({ error: 'Déjà traité.' }, { status: 409 })
+  if (data === 'nothing_paid') return NextResponse.json({ error: 'Aucune somme reçue sur ce paiement : classez-le.' }, { status: 409 })
   return NextResponse.json({ result: data })
 }

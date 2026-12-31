@@ -58,6 +58,16 @@ test('an underpaid order is held for review and credits nothing', async () => {
   assert.equal((await row(`select payment_status s from orders where id='${order}'`)).s, 'REVIEW')
 })
 
+test('an order paid by hand stays paid when a wrong payment arrives later', async () => {
+  const start = await balance()
+  const { order, tx } = await pendingPayment({ total: 9000, session: 'late' })
+  await db.exec(`update orders set status='PAID', payment_status='PAID', payment_provider='cash' where id='${order}'`)
+  assert.equal(await settle(tx, 100), 'amount_mismatch')
+  assert.equal((await row(`select payment_status s from orders where id='${order}'`)).s, 'PAID')
+  assert.equal((await row(`select status s from payment_transactions where id='${tx}'`)).s, 'review')
+  assert.equal(await balance(), start)
+})
+
 test('one provider session settles one order only', async () => {
   const first = await pendingPayment({ total: 500, session: 'same' })
   assert.equal(await settle(first.tx, 500), 'paid')

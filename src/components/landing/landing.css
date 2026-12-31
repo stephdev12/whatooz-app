@@ -1,0 +1,32 @@
+/* Night landscape behind the first screen. Everything else uses the app's own styles. */
+.landscape { position: relative; isolation: isolate; overflow: hidden; background: linear-gradient(180deg, #171717 0%, #201b19 38%, #362016 76%, #24130a 100%); color: #fafafa; }
+.landscape img { user-select: none; }
+.layer { position: absolute; inset: auto 0 0; pointer-events: none; }
+.layer img { display: block; width: 100%; height: auto; animation: layer-in 1s var(--ease-out) both; }
+.layer-far { z-index: 0; }
+.layer-far img { --from: 72px; }
+.layer-mid { z-index: 1; }
+.layer-mid img { --from: 48px; }
+.layer-front { z-index: 4; bottom: -110px; }
+.layer-front img { --from: 36px; }
+.ground { position: absolute; inset: auto 0 -1px; z-index: 5; height: 100px; pointer-events: none; background: linear-gradient(transparent, #0a0a0a); }
+.enter { animation: enter 0.8s var(--ease-out) both; }
+
+/* Layers drift apart while the page scrolls, without any script */
+@supports (animation-timeline: scroll()) {
+  @media (min-width: 640px) and (prefers-reduced-motion: no-preference) {
+    .layer-far { animation: drift linear both; animation-timeline: scroll(); animation-range: 0 900px; --by: 180px; }
+    .layer-mid { animation: drift linear both; animation-timeline: scroll(); animation-range: 0 900px; --by: 90px; }
+  }
+}
+
+@keyframes drift { to { transform: translateY(var(--by)); } }
+@keyframes layer-in { from { transform: translateY(var(--from)); } }
+@keyframes enter { from { opacity: 0; transform: translateY(20px); } }
+
+@media (max-width: 809px) {
+  .layer-far { inset-inline: -240px; bottom: -15px; }
+  .layer-mid { inset-inline: -180px; bottom: -24px; }
+  .layer-front { inset-inline: -140px; bottom: -40px; }
+  .ground { height: 64px; }
+}
