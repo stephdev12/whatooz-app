@@ -1,75 +1,39 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { randomUUID } from 'crypto'
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import { requireOrgMember } from '@/lib/auth/guard'
+import { supabaseAdmin } from '@/lib/supabase/admin'
+import { ACCEPTED_FILES, MB } from '@/lib/files'
 
 export const dynamic = 'force-dynamic'
 
+const BUCKET = 'media'
+
 /**
- * POST /api/upload — Upload media (images, videos, documents) to Catbox
- * Returns a permanent, direct public HTTPS URL ready for WhatsApp Cloud API.
+ * POST { type, size } — a place to put one file in the project's own storage.
+ * The browser sends the file straight there: large files never go through this server.
  */
-export async function POST(request: NextRequest) {
-  try {
-    const supabase = await createClient()
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
+export async function POST(request: Request) {
+  const g = await requireOrgMember(request, { minRole: 'AGENT' })
+  if (!g.ok) return g.response
+  const body = z.object({ type: z.string(), size: z.number().int().positive() }).safeParse(await request.json().catch(() => null))
+  if (!body.success) return NextResponse.json({ error: 'Fichier manquant' }, { status: 400 })
 
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
+  const rule = ACCEPTED_FILES[body.data.type.split(';')[0]]
+  if (!rule) return NextResponse.json({ error: 'WhatsApp n’accepte pas ce format' }, { status: 415 })
+  if (body.data.size > rule.max) return NextResponse.json({ error: `Fichier trop lourd : ${rule.max / MB} Mo maximum` }, { status: 413 })
 
-    const formData = await request.formData()
-    const file = formData.get('file') as File | null
-
-    if (!file) {
-      return NextResponse.json({ error: 'Fichier manquant' }, { status: 400 })
-    }
-
-    // Check file size (max 25MB for WhatsApp media)
-    const MAX_SIZE = 25 * 1024 * 1024
-    if (file.size > MAX_SIZE) {
-      return NextResponse.json(
-        { error: 'Le fichier dépasse la taille maximale autorisée (25 Mo).' },
-        { status: 400 }
-      )
-    }
-
-    // Prepare upload to Catbox
-    const catboxFormData = new FormData()
-    catboxFormData.append('reqtype', 'fileupload')
-    
-    // Ensure filename has clean extension
-    const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'upload.png'
-    catboxFormData.append('fileToUpload', file, cleanFileName)
-
-    const catboxRes = await fetch('https://catbox.moe/user/api.php', {
-      method: 'POST',
-      body: catboxFormData,
-    })
-
-    const responseText = (await catboxRes.text()).trim()
-
-    if (!catboxRes.ok || !responseText.startsWith('http')) {
-      console.error('[Upload Catbox Error]', responseText)
-      return NextResponse.json(
-        { error: `Échec de l'hébergement de l'image : ${responseText || 'Erreur du serveur Catbox'}` },
-        { status: 502 }
-      )
-    }
-
-    return NextResponse.json({
-      success: true,
-      url: responseText,
-      filename: cleanFileName,
-      size: file.size,
-      mimeType: file.type,
-    })
-  } catch (err: any) {
-    console.error('[Upload API Exception]', err)
-    return NextResponse.json(
-      { error: err.message || 'Erreur interne lors du téléversement' },
-      { status: 500 }
-    )
+  const path = `${g.ctx.orgId}/${randomUUID()}.${rule.ext}`
+  const reserve = () => supabaseAdmin.storage.from(BUCKET).createSignedUploadUrl(path)
+  let { data, error } = await reserve()
+  if (error) {
+    // First upload of the project: the storage space does not exist yet
+    await supabaseAdmin.storage.createBucket(BUCKET, { public: true, fileSizeLimit: 25 * MB, allowedMimeTypes: Object.keys(ACCEPTED_FILES) })
+    ;({ data, error } = await reserve())
   }
+  if (error || !data) {
+    console.error('[Upload]', error?.message)
+    return NextResponse.json({ error: 'Le fichier n’a pas pu être enregistré. Réessayez.' }, { status: 502 })
+  }
+  return NextResponse.json({ bucket: BUCKET, path, token: data.token, url: supabaseAdmin.storage.from(BUCKET).getPublicUrl(path).data.publicUrl })
 }

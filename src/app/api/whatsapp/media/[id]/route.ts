@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { requireOrgMember } from '@/lib/auth/guard'
+import { META_API_BASE } from '@/lib/whatsapp/config'
 import { decrypt } from '@/lib/whatsapp/encryption'
 
 export const dynamic = 'force-dynamic'
@@ -10,27 +12,33 @@ export async function GET(
 ) {
   try {
     const { id } = await params
-    const searchParams = request.nextUrl.searchParams
-    const orgId = searchParams.get('orgId')
-
-    if (!id || !orgId) {
-      return new NextResponse('Missing parameters', { status: 400 })
+    // Meta media IDs are numeric: refuse anything else (no arbitrary Graph paths)
+    if (!id || !/^\d{5,30}$/.test(id)) {
+      return new NextResponse('Invalid media id', { status: 400 })
     }
 
+    const guard = await requireOrgMember(request) // reads ?orgId=
+    if (!guard.ok) return guard.response
+    const orgId = guard.ctx.orgId
+
+    // Multi-number orgs: any connected token of the org can read its media
     const { data: config } = await supabaseAdmin
       .from('whatsapp_config')
       .select('access_token_encrypted')
       .eq('organization_id', orgId)
-      .single()
+      .not('access_token_encrypted', 'is', null)
+      .order('is_default', { ascending: false })
+      .limit(1)
+      .maybeSingle()
 
-    if (!config || !config.access_token_encrypted) {
+    if (!config?.access_token_encrypted) {
       return new NextResponse('WhatsApp not configured', { status: 400 })
     }
 
     const accessToken = decrypt(config.access_token_encrypted)
 
     // 1. Get media URL
-    const mediaRes = await fetch(`https://graph.facebook.com/v19.0/${id}`, {
+    const mediaRes = await fetch(`${META_API_BASE}/${id}`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
@@ -61,10 +69,12 @@ export async function GET(
 
     // 3. Proxy the response
     const headers = new Headers()
-    if (mimeType) {
-      headers.set('Content-Type', mimeType)
-    }
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable')
+    // Sent by a customer: shown when it is a plain picture, sound, film or PDF, saved otherwise
+    const shown = /^(image\/(jpeg|png|gif|webp|avif|heic|heif|bmp|tiff)|audio\/[\w.+-]+|video\/[\w.+-]+|application\/pdf)\b/i.test(mimeType ?? '')
+    headers.set('Content-Type', shown ? mimeType : 'application/octet-stream')
+    if (!shown) headers.set('Content-Disposition', 'attachment')
+    headers.set('X-Content-Type-Options', 'nosniff')
+    headers.set('Cache-Control', 'private, max-age=86400')
 
     return new NextResponse(fileRes.body, {
       status: 200,

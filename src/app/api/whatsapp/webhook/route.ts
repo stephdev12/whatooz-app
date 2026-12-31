@@ -1,792 +1,151 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { applyTemplateStatus } from '@/lib/templates/service'
+import { timingSafeEqual, createHash } from 'crypto'
+import { after, NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { verifyWebhookSignature } from '@/lib/whatsapp/webhook-signature'
-import { decrypt } from '@/lib/whatsapp/encryption'
-import {
-  sendTextMessage,
-  sendTemplateMessage,
-  sendFlowMessage,
-  listTemplates,
-  markAsTyping,
-  listWabaFlows,
-  createWabaFlow,
-} from '@/lib/whatsapp/meta-api'
-import { SasPayService } from '@/lib/payments/saspay'
-import { AgentAssignmentResolver } from '@/lib/agents/AgentAssignmentResolver'
-import { AgentRuntime } from '@/lib/agents/AgentRuntime'
-import { executeAutomationWorkflow } from '@/lib/automations/workflow-engine'
-import { WorkflowExecutionContext } from '@/components/automations/builder/types'
+import { explain } from '@/lib/whatsapp/errors'
+import { addressOf } from '@/lib/format'
+import { moveCustomer } from '@/lib/whatsapp/inbound/customer'
+import { parseInboundMessage } from '@/lib/whatsapp/inbound/parse'
+import { amendMessage, storeInboundMessage } from '@/lib/whatsapp/inbound/store'
+import { applyAccountUpdate, applyPreferences, keepEvent, readEvent } from '@/lib/whatsapp/inbound/sync'
+import { reactToMessage } from '@/lib/whatsapp/inbound/react'
+import { tick } from '@/lib/scheduler'
 
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
-/**
- * GET /api/whatsapp/webhook — Meta webhook verification (challenge).
- */
+/** Events about the customers of one number */
+const NUMBER_EVENTS = ['messages', 'smb_message_echoes', 'history', 'smb_app_state_sync', 'user_preferences']
+const digest = (s: string) => createHash('sha256').update(s).digest()
+
+/** GET — Meta webhook verification (challenge). */
 export async function GET(request: NextRequest) {
-  let searchParams = request.nextUrl.searchParams
-  if (!searchParams.has('hub.mode') && request.url) {
-    try {
-      searchParams = new URL(request.url).searchParams
-    } catch {
-      // ignore
-    }
-  }
-
-  const mode =
-    searchParams.get('hub.mode') ||
-    searchParams.get('mode') ||
-    searchParams.get('hub_mode')
-  const token =
-    searchParams.get('hub.verify_token') ||
-    searchParams.get('verify_token') ||
-    searchParams.get('hub_verify_token') ||
-    searchParams.get('token')
-  const challenge =
-    searchParams.get('hub.challenge') ||
-    searchParams.get('challenge') ||
-    searchParams.get('hub_challenge')
-
-  // If accessed directly without Meta parameters (e.g. from browser or health-check)
-  if (!mode && !token && !challenge) {
-    console.log('[Webhook GET] Health check / direct access: Webhook is operational.')
-    return NextResponse.json({
-      status: 'active',
-      service: 'Whatooz WhatsApp Webhook',
-      message: 'Webhook endpoint is active and listening for Meta events.',
-      timestamp: new Date().toISOString(),
-    })
-  }
-
-  console.log('[Webhook GET] Meta verification request received:', { mode, token, challengeReceived: Boolean(challenge) })
-
+  const q = request.nextUrl.searchParams
+  const mode = q.get('hub.mode')
+  const token = q.get('hub.verify_token')
+  const challenge = q.get('hub.challenge')
+  if (!mode && !token && !challenge) return NextResponse.json({ status: 'active' })
   if (mode !== 'subscribe' || !challenge || !token) {
-    console.warn('[Webhook GET] Invalid verification parameters:', { mode, token })
-    return NextResponse.json(
-      { error: 'Missing or invalid verification parameters. Expected hub.mode=subscribe' },
-      { status: 400 }
-    )
+    return NextResponse.json({ error: 'Paramètres de vérification manquants' }, { status: 400 })
   }
 
-  // Accepted verification tokens (configured in Meta Dashboard & .env)
-  const validTokens = [
+  const accepted = [
     process.env.META_WEBHOOK_VERIFY_TOKEN,
     process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
     process.env.WEBHOOK_VERIFY_TOKEN,
-    process.env.META_APP_SECRET,
-    'whatooz_webhook_token',
-  ].filter(Boolean)
-
-  if (validTokens.includes(token)) {
-    console.log('[Webhook GET] Meta webhook verified successfully! Challenge returned.')
-    return new NextResponse(challenge, {
-      status: 200,
-      headers: { 'Content-Type': 'text/plain' },
-    })
+  ].filter((t): t is string => Boolean(t))
+  if (accepted.some((t) => timingSafeEqual(digest(t), digest(token)))) {
+    return new NextResponse(challenge, { status: 200, headers: { 'Content-Type': 'text/plain' } })
   }
-
-  console.warn('[Webhook GET] Verification failed. Token received did not match:', token)
-  return NextResponse.json({ error: 'Verification token mismatch' }, { status: 403 })
+  return NextResponse.json({ error: 'Jeton de vérification incorrect' }, { status: 403 })
 }
 
 /**
- * POST /api/whatsapp/webhook — Receive inbound messages & status updates.
+ * POST — inbound messages, delivery statuses, past messages, and what changes on the account.
+ * Messages are stored before answering; automations and the assistant run after the response,
+ * so Meta gets its 200 quickly and does not deliver the same event again.
  */
 export async function POST(request: NextRequest) {
   const rawBody = await request.text()
-
-  // Verify HMAC signature
-  const signature = request.headers.get('x-hub-signature-256')
-  if (!verifyWebhookSignature({ signature, body: rawBody })) {
-    console.warn('[Webhook POST] Invalid signature')
-    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
+  if (!verifyWebhookSignature({ signature: request.headers.get('x-hub-signature-256'), body: rawBody })) {
+    return NextResponse.json({ error: 'Signature invalide' }, { status: 401 })
   }
 
   let body: any
   try {
     body = JSON.parse(rawBody)
-  } catch (err) {
-    console.error('[Webhook POST] Malformed JSON payload:', err)
-    return NextResponse.json({ error: 'Malformed JSON' }, { status: 400 })
+  } catch {
+    return NextResponse.json({ error: 'JSON invalide' }, { status: 400 })
   }
 
-  console.log('[Webhook POST] Incoming WhatsApp event received')
+  let failed = false
+  const reactions: (() => Promise<void>)[] = []
 
-  const entries = body.entry ?? []
-  for (const entry of entries) {
-    const changes = entry.changes ?? []
-    for (const change of changes) {
-      if (change.field !== 'messages' && change.field !== 'smb_message_echoes') continue
+  for (const { entry, change } of (body.entry ?? []).flatMap((entry: any) => (entry.changes ?? []).map((change: any) => ({ entry, change })))) {
+    const value = change.value ?? {}
+    try {
+      if (change.field === 'message_template_status_update') await applyTemplateStatus(value)
+      if (change.field === 'account_update') await applyAccountUpdate(entry.id, value)
+    } catch (e) {
+      console.error(`[Webhook] ${change.field} not applied`, e)
+      failed = true
+    }
+    if (!NUMBER_EVENTS.includes(change.field)) continue
+    const phoneNumberId = value.metadata?.phone_number_id
+    if (!phoneNumberId) continue
 
-      const isEcho = change.field === 'smb_message_echoes'
-      const value = change.value
-      const phoneNumberId = value.metadata?.phone_number_id
-      if (!phoneNumberId) continue
+    // A number belongs to exactly one organization; unknown numbers are ignored
+    const { data: config, error } = await supabaseAdmin
+      .from('whatsapp_config')
+      .select('organization_id')
+      .eq('phone_number_id', phoneNumberId)
+      .maybeSingle()
+    if (error) {
+      console.error('[Webhook] config lookup failed', error.message)
+      failed = true
+      continue
+    }
+    const organizationId = config?.organization_id
+    if (!organizationId) {
+      console.warn(`[Webhook] event ignored: number ${phoneNumberId} is not connected`)
+      continue
+    }
 
-      // Find user configs associated with this WhatsApp Phone Number ID
-      let { data: configs } = await supabaseAdmin
-        .from('whatsapp_config')
-        .select('organization_id')
-        .eq('phone_number_id', phoneNumberId)
-
-      // Resilient fallback: If using a Meta test number or phone_number_id not yet matched,
-      // fallback to all active connected WhatsApp configs in Whatooz.
-      if (!configs || configs.length === 0) {
-        console.warn(`[Webhook POST] No user config found for phone_number_id: ${phoneNumberId}. Trying active config fallback...`)
-        const { data: fallbackConfigs } = await supabaseAdmin
-          .from('whatsapp_config')
-          .select('organization_id')
-          .order('updated_at', { ascending: false })
-          .limit(10)
-
-        configs = fallbackConfigs || []
+    if (change.field === 'user_preferences' || change.field === 'history' || change.field === 'smb_app_state_sync') {
+      try {
+        if (change.field === 'user_preferences') await applyPreferences(organizationId, value)
+        else {
+          const id = await keepEvent(organizationId, change.field, value)
+          reactions.push(() => readEvent(id))
+        }
+      } catch (e) {
+        console.error(`[Webhook] ${change.field} not kept`, e)
+        failed = true
       }
+      continue
+    }
 
-      const targetOrganizationIds = Array.from(new Set((configs || []).map((c) => c.organization_id).filter(Boolean)))
-
-      if (targetOrganizationIds.length === 0) {
-        console.warn('[Webhook POST] No WhatsApp config found in database. Skipping.')
-        continue
+    for (const raw of value.messages ?? value.message_echoes ?? []) {
+      try {
+        if (raw.type === 'system') {
+          const { wa_id, user_id, previous_user_id } = raw.system ?? {}
+          await moveCustomer(organizationId, { oldPhone: addressOf(raw.from), oldUserId: previous_user_id, phone: addressOf(wa_id), userId: user_id })
+          continue
+        }
+        if (raw.type === 'edit' || raw.type === 'revoke' || raw.type === 'reaction') {
+          await amendMessage(organizationId, raw)
+          continue
+        }
+        const message = parseInboundMessage(raw, value, change.field)
+        const stored = message && (await storeInboundMessage(organizationId, phoneNumberId, message))
+        if (stored) reactions.push(() => reactToMessage(stored, message))
+      } catch (e) {
+        console.error(`[Webhook] message ${raw.id} not stored`, e)
+        failed = true
       }
+    }
 
-      console.log(`[Webhook POST] Dispatching inbound event to users: ${targetOrganizationIds.join(', ')}`)
-
-      // 1. Process Inbound Messages and Echoes
-      const messages = value.messages ?? value.smb_message_echoes ?? value.message_echoes ?? []
-      for (const msg of messages) {
-        console.log('[Webhook POST] Processing message object:', JSON.stringify(msg))
-        // Some echoes come in as field='messages' with a boolean flag inside the msg object
-        const isActuallyEcho = isEcho || msg.message_echoes === true
-        
-        // For incoming messages, 'from' is the customer. For echoes, customer is 'to'.
-        // If 'to' is missing on an echo, fallback to 'from' just in case.
-        const customerPhone = isActuallyEcho ? (msg.to || msg.from) : msg.from
-        
-        const messageId = msg.id
-        const timestamp = msg.timestamp
-          ? new Date(parseInt(msg.timestamp) * 1000).toISOString()
-          : new Date().toISOString()
-
-        let contentText = ''
-        const messageType = msg.type || 'text'
-        let mediaUrl = null
-        let flowResponseData: Record<string, unknown> | null = null
-        let flowToken: string | null = null
-        let currentOrderId: string | undefined = undefined
-
-        const customerProfileName =
-          value.contacts?.find((c: { wa_id: string }) => c.wa_id === customerPhone)
-            ?.profile?.name || customerPhone
-
-        switch (msg.type) {
-          case 'text':
-            contentText = msg.text?.body ?? ''
-            break
-          case 'image':
-          case 'video':
-          case 'audio':
-          case 'document':
-          case 'sticker':
-            contentText = msg[msg.type]?.caption || `[${msg.type}]`
-            mediaUrl = msg[msg.type]?.id ?? null
-            break
-          case 'interactive':
-            if (msg.interactive?.type === 'nfm_reply') {
-              const nfm = msg.interactive.nfm_reply
-              let responseData: Record<string, unknown> = {}
-              try {
-                responseData = JSON.parse(nfm.response_json || '{}')
-              } catch {
-                responseData = { raw: nfm.response_json }
-              }
-              
-              flowResponseData = responseData
-              flowToken = (responseData.flow_token as string) || null
-
-              // Save response in flow_responses table for all target users
-              for (const orgId of targetOrganizationIds) {
-                await supabaseAdmin.from('flow_responses').insert({
-                  organization_id: orgId,
-                  contact_phone: customerPhone,
-                  contact_name: customerProfileName,
-                  response_data: responseData,
-                })
-              }
-              // Create a nice preview of the submitted fields for the conversation
-              const formatResponseData = (data: any, prefix = ''): string[] => {
-                if (!data || typeof data !== 'object') return [];
-                let fields: string[] = [];
-                for (const [key, value] of Object.entries(data)) {
-                  if (key === 'flow_token' || key.startsWith('__')) continue;
-                  if (value && typeof value === 'object' && !Array.isArray(value)) {
-                    fields = fields.concat(formatResponseData(value, `${prefix}${key}.`));
-                  } else {
-                    fields.push(`- **${prefix}${key}**: ${value}`);
-                  }
-                }
-                return fields;
-              }
-
-              const formattedFields = formatResponseData(responseData).join('\\n');
-              contentText = `📋 **[Formulaire Flow complété]**\\n${formattedFields || nfm.body || 'Aucune donnée visible'}`
-            } else {
-              contentText =
-                msg.interactive?.button_reply?.title ||
-                msg.interactive?.list_reply?.title ||
-                '[Réponse interactive]'
-            }
-            break
-          case 'button':
-            contentText = msg.button?.text || '[Bouton]'
-            break
-          case 'location':
-            contentText = `📍 ${msg.location?.latitude}, ${msg.location?.longitude}`
-            break
-          case 'contacts':
-            contentText = '👤 Contact partagé'
-            break
-          case 'reaction':
-            contentText = msg.reaction?.emoji ?? '👍'
-            break
-          case 'order':
-            contentText = `🛒 Nouvelle commande (Catalogue: ${msg.order?.catalog_id || 'Inconnu'})`
-            break
-          default:
-            contentText = `[${msg.type}]`
-        }
-
-        // Detect if customer replied to or asked about a specific product
-        if (msg.context?.referred_product?.product_retailer_id) {
-          // Event will be emitted after we identify the primary organization below
-          // We'll attach a flag to msg so it's handled below
-          msg._isProductInquiry = true
-        }
-
-        // Broadcast inbound message to each target user's conversation thread
-        let primaryConversationId: string | null = null
-        let primaryContactId: string | null = null
-        let primaryOrganizationId: string = targetOrganizationIds[0]
-
-        for (const organizationId of targetOrganizationIds) {
-          // Find or create Contact
-          let contactId: string | null = null
-          const { data: existingContacts } = await supabaseAdmin
-            .from('contacts')
-            .select('id, name')
-            .eq('organization_id', organizationId)
-            .eq('phone', customerPhone)
-            .order('created_at', { ascending: false })
-            .limit(1)
-            
-          const existingContact = existingContacts?.[0]
-
-          if (existingContact) {
-            contactId = existingContact.id
-            if (customerProfileName && customerProfileName !== customerPhone && (!existingContact.name || existingContact.name === customerPhone)) {
-              await supabaseAdmin
-                .from('contacts')
-                .update({ name: customerProfileName })
-                .eq('id', contactId)
-            }
-          } else {
-            const { data: newContact } = await supabaseAdmin
-              .from('contacts')
-              .insert({
-                organization_id: organizationId,
-                phone: customerPhone,
-                name: customerProfileName,
-              })
-              .select('id')
-              .maybeSingle()
-
-            contactId = newContact?.id ?? null
-          }
-
-          // Find or create Conversation with phone_number_id
-          let conversationId: string | null = null
-          let convoQuery = supabaseAdmin
-            .from('conversations')
-            .select('id, unread_count, contact_name, status, phone_number_id')
-            .eq('organization_id', organizationId)
-            .eq('contact_phone', customerPhone)
-
-          if (phoneNumberId) {
-            convoQuery = convoQuery.eq('phone_number_id', phoneNumberId)
-          }
-
-          const { data: existingConvos } = await convoQuery
-            .order('updated_at', { ascending: false })
-            .limit(1)
-            
-          const existingConvo = existingConvos?.[0]
-
-          if (existingConvo) {
-            conversationId = existingConvo.id
-            
-            const updatePayload: any = {
-              last_message_text: contentText,
-              last_message_at: timestamp,
-              status: isEcho ? existingConvo.status : 'open',
-              updated_at: new Date().toISOString(),
-              phone_number_id: existingConvo.phone_number_id || phoneNumberId,
-            }
-
-            // Only increment unread count and set response status if inbound
-            if (!isEcho) {
-              updatePayload.unread_count = (existingConvo.unread_count || 0) + 1;
-              updatePayload.has_replied = false;
-              updatePayload.last_customer_message_at = timestamp;
-            } else {
-              updatePayload.has_replied = true;
-            }
-
-            if (customerProfileName && customerProfileName !== customerPhone && (!existingConvo.contact_name || existingConvo.contact_name === customerPhone)) {
-              updatePayload.contact_name = customerProfileName
-            }
-
-            await supabaseAdmin
-              .from('conversations')
-              .update(updatePayload)
-              .eq('id', conversationId)
-          } else {
-            const { data: newConvo } = await supabaseAdmin
-              .from('conversations')
-              .insert({
-                organization_id: organizationId,
-                contact_id: contactId,
-                contact_phone: customerPhone,
-                contact_name: customerProfileName,
-                status: 'open',
-                last_message_text: contentText,
-                last_message_at: timestamp,
-                unread_count: isEcho ? 0 : 1,
-                phone_number_id: phoneNumberId,
-                has_replied: isEcho,
-                last_customer_message_at: isEcho ? null : timestamp,
-              })
-              .select('id')
-              .maybeSingle()
-
-            conversationId = newConvo?.id ?? null
-          }
-
-          if (conversationId) {
-            if (!primaryConversationId) {
-              primaryConversationId = conversationId
-              primaryContactId = contactId
-              primaryOrganizationId = organizationId
-            }
-
-            // Insert Inbound / Outbound Message
-            await supabaseAdmin.from('messages').insert({
-              conversation_id: conversationId,
-              organization_id: organizationId,
-              direction: isEcho ? 'outbound' : 'inbound',
-              message_type: messageType,
-              content_text: contentText,
-              media_url: mediaUrl,
-              wamid: messageId,
-              status: isEcho ? 'sent' : 'delivered',
-              created_at: timestamp,
-              phone_number_id: phoneNumberId,
-              context_wamid: msg.context?.id || null,
-            })
-          }
-
-          // Emit PRODUCT_SELECTED event if this is a product inquiry
-          if (msg._isProductInquiry && !isEcho) {
-            try {
-              await supabaseAdmin.from('commerce_events').insert({
-                organization_id: organizationId,
-                event_type: 'PRODUCT_SELECTED',
-                customer_phone: customerPhone,
-                product_retailer_id: msg.context.referred_product.product_retailer_id,
-                payload: msg
-              })
-            } catch (err) {
-              console.error('[Webhook POST] Failed to emit PRODUCT_SELECTED event:', err)
-            }
-          }
-          
-          // Process E-Commerce Order
-          if (msg.type === 'order' && msg.order) {
-            try {
-              const orderData = msg.order
-              let subtotal = 0
-              const currency = orderData.product_items?.[0]?.currency || 'XOF'
-              
-              const items = (orderData.product_items || []).map((item: any) => {
-                const qty = parseInt(item.quantity) || 1
-                const price = parseFloat(item.item_price) || 0
-                subtotal += (qty * price)
-                return {
-                  retailer_id: item.product_retailer_id,
-                  quantity: qty,
-                  unit_price: price,
-                  currency: item.currency || currency
-                }
-              })
-
-              await supabaseAdmin.from('meta_webhook_events').insert({
-                organization_id: organizationId,
-                event_type: 'order',
-                payload: msg,
-                status: 'processed'
-              })
-
-              const { data: newOrder } = await supabaseAdmin.from('orders').insert({
-                organization_id: organizationId,
-                contact_id: contactId,
-                catalog_id: orderData.catalog_id,
-                whatsapp_order_id: messageId,
-                total_amount: subtotal,
-                subtotal: subtotal,
-                currency,
-                metadata: { note: orderData.text }
-              }).select('id').maybeSingle()
-
-              if (newOrder) {
-                currentOrderId = newOrder.id
-              }
-
-              if (newOrder && items.length > 0) {
-                const orderItems = items.map((i: any) => ({
-                  order_id: newOrder.id,
-                  ...i
-                }))
-                await supabaseAdmin.from('order_items').insert(orderItems)
-                
-                await supabaseAdmin.from('commerce_events').insert({
-                  organization_id: organizationId,
-                  event_type: 'ORDER_CREATED',
-                  customer_phone: customerPhone,
-                  order_id: newOrder.id,
-                  payload: msg
-                })
-              }
-            } catch (orderErr) {
-              console.error('[Webhook POST] Failed to process order', orderErr)
-            }
-          }
-        }
-
-        const conversationId = primaryConversationId
-        const organizationId = primaryOrganizationId
-        const contactId = primaryContactId
-        if (!conversationId || !contactId || isEcho) continue // We don't trigger auto-replies or automations on our own echoed messages
-
-                let automationTriggered = false;
-
-        // -------------------------------------------------------------
-        // 2.bis Auto-Reply with Payment Link for E-Commerce / Orders Flows
-        // -------------------------------------------------------------
-        if (msg.interactive?.type === 'nfm_reply') {
-          try {
-            const rawNfm = msg.interactive.nfm_reply
-            const nfmData = typeof rawNfm?.response_json === 'string'
-              ? JSON.parse(rawNfm.response_json || '{}')
-              : rawNfm?.response_json || {}
-
-            const isOrderOrPayment = Boolean(
-              nfmData.modele_selectionne ||
-              nfmData.product_id ||
-              nfmData.action === 'pay_order' ||
-              nfmData.action === 'order_payment' ||
-              nfmData.adresse_livraison ||
-              nfmData.categorie_produit
-            )
-
-            if (isOrderOrPayment) {
-              const { data: userConfig } = await supabaseAdmin
-                .from('whatsapp_config')
-                .select('access_token_encrypted, phone_number_id')
-                .eq('organization_id', organizationId)
-                .maybeSingle()
-
-              if (userConfig?.access_token_encrypted) {
-                const accessToken = decrypt(userConfig.access_token_encrypted)
-                const clientName = nfmData.nom_client || customerProfileName || 'cher client'
-
-                let modelName = 'TechWave TW14 Pro (256 Go)'
-                let priceText = '325 000 FCFA (500€)'
-                let priceAmount = '325000'
-
-                const rawModel = String(nfmData.modele_selectionne || nfmData.product_id || '').toLowerCase()
-                if (rawModel.includes('apex')) {
-                  modelName = 'Apex Aura Ultra (128 Go)'
-                  priceText = '260 000 FCFA (400€)'
-                  priceAmount = '260000'
-                } else if (rawModel.includes('virtu')) {
-                  modelName = 'VirtuVision VX2'
-                  priceText = '225 000 FCFA (350€)'
-                  priceAmount = '225000'
-                } else if (rawModel.includes('nova')) {
-                  modelName = 'Nova N1 Edition'
-                  priceText = '195 000 FCFA (300€)'
-                  priceAmount = '195000'
-                } else if (nfmData.product_name) {
-                  modelName = String(nfmData.product_name)
-                  priceText = String(nfmData.price || priceText)
-                }
-
-                const deliveryAddress = nfmData.adresse_livraison || nfmData.adresse || 'Non spécifiée'
-                const orderRef = `CMD-${Math.floor(100000 + Math.random() * 900000)}`
-                const paymentUrl = `https://checkout.whatooz.com/pay?ref=${orderRef}&amount=${priceAmount}`
-
-                const paymentMsg =
-                  `🎉 *Merci pour votre commande, ${clientName} !*\n\n` +
-                  `📦 *Produit choisi :* ${modelName}\n` +
-                  `💰 *Montant total :* ${priceText}\n` +
-                  `📍 *Livraison prévue à :* ${deliveryAddress}\n\n` +
-                  `💳 *Voici votre lien sécurisé pour régler votre achat :*\n` +
-                  `👉 ${paymentUrl}\n\n` +
-                  `✅ *Moyens acceptés :* Wave, Orange Money, MTN MoMo, Carte Bancaire.\n\n` +
-                  `Dès confirmation de votre règlement, votre colis sera immédiatement expédié en 24h chrono. Merci de votre confiance ! 🚀`
-
-                const sendRes = await sendTextMessage({
-                  phoneNumberId,
-                  accessToken,
-                  to: customerPhone,
-                  text: paymentMsg,
-                })
-
-                await supabaseAdmin.from('messages').insert({
-                  conversation_id: conversationId,
-                  organization_id: organizationId,
-                  direction: 'outbound',
-                  message_type: 'text',
-                  content_text: paymentMsg,
-                  wamid: sendRes.messageId,
-                  status: 'sent',
-                })
-
-                await supabaseAdmin
-                  .from('conversations')
-                  .update({
-                    last_message_text: paymentMsg,
-                    last_message_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString(),
-                  })
-                  .eq('id', conversationId)
-              }
-            }
-          } catch (paymentLinkErr) {
-            console.error('[Webhook Flow Auto-Payment] Error:', paymentLinkErr)
-          }
-        }
-
-        // -------------------------------------------------------------
-        // 3. Process Automations (Chatbot / Scenarios)
-        // -------------------------------------------------------------
-        try {
-          const { count: msgCount } = await supabaseAdmin
-            .from('messages')
-            .select('id', { count: 'exact', head: true })
-            .eq('conversation_id', conversationId)
-          const isFirstMessage = (msgCount || 0) <= 1
-
-          const { data: automations } = await supabaseAdmin
-            .from('automations')
-            .select('*')
-            .eq('organization_id', organizationId)
-            .eq('is_active', true)
-
-          if (automations && automations.length > 0) {
-            // Fetch WhatsApp credentials for this specific phone number, or default
-            let { data: userConfig } = await supabaseAdmin
-              .from('whatsapp_config')
-              .select('access_token_encrypted, phone_number_id, waba_id')
-              .eq('organization_id', organizationId)
-              .eq('phone_number_id', phoneNumberId)
-              .maybeSingle()
-
-            if (!userConfig) {
-              const { data: defaultConfig } = await supabaseAdmin
-                .from('whatsapp_config')
-                .select('access_token_encrypted, phone_number_id, waba_id')
-                .eq('organization_id', organizationId)
-                .order('is_default', { ascending: false })
-                .limit(1)
-              userConfig = defaultConfig?.[0] || null
-            }
-
-            if (userConfig?.access_token_encrypted) {
-              const accessToken = decrypt(userConfig.access_token_encrypted)
-              const wabaId = userConfig.waba_id
-              const normalizedInput = contentText.trim().toUpperCase()
-
-              for (const auto of automations) {
-                // Multi-number filter: if automation is assigned to a specific phone number, check match
-                if (auto.phone_number_id && auto.phone_number_id !== phoneNumberId) {
-                  continue
-                }
-
-                let shouldTrigger = false
-
-                // Extract trigger from canvas nodes or legacy fields
-                const triggerNode = Array.isArray(auto.nodes) ? auto.nodes.find((n: any) => n.type === 'triggerNode') : null
-                const effectiveTriggerType = triggerNode?.data?.triggerType || auto.trigger_type || 'keyword'
-                const effectiveTriggerValue = triggerNode?.data?.triggerValue !== undefined ? triggerNode.data.triggerValue : auto.trigger_value
-
-                if (effectiveTriggerType === 'keyword') {
-                  if (!effectiveTriggerValue || !effectiveTriggerValue.trim()) {
-                    // Empty keyword trigger = triggers on any incoming text message
-                    shouldTrigger = true
-                  } else {
-                    const keyword = effectiveTriggerValue.trim().toUpperCase()
-                    if (normalizedInput === keyword || normalizedInput.includes(keyword)) {
-                      shouldTrigger = true
-                    }
-                  }
-                } else if (effectiveTriggerType === 'first_message' && isFirstMessage) {
-                  shouldTrigger = true
-                } else if (effectiveTriggerType === 'flow_completed' && flowResponseData) {
-                  // If a specific flow ID is required, check if flowToken starts with it
-                  if (!effectiveTriggerValue) {
-                    shouldTrigger = true
-                  } else if (flowToken && flowToken.startsWith(effectiveTriggerValue)) {
-                    shouldTrigger = true
-                  }
-                } else if (effectiveTriggerType === 'order_created' && msg.type === 'order') {
-                  shouldTrigger = true
-                }
-
-                if (shouldTrigger) {
-                  console.log(`[Webhook Automations] Triggered automation "${auto.name || auto.id}" via DAG Workflow Engine`)
-
-                  const workflowContext: WorkflowExecutionContext = {
-                    automationId: auto.id,
-                    organizationId,
-                    conversationId,
-                    contact: {
-                      id: contactId,
-                      phone: customerPhone,
-                      name: customerProfileName,
-                    },
-                    message: {
-                      id: messageId,
-                      text: contentText,
-                    },
-                    flowResponse: flowResponseData || undefined,
-                    order: currentOrderId ? { id: currentOrderId } : undefined,
-                    steps: {},
-                    logs: [],
-                  }
-
-                  const resultContext = await executeAutomationWorkflow(
-                    auto,
-                    workflowContext,
-                    {
-                      accessToken,
-                      phoneNumberId,
-                      wabaId,
-                    }
-                  )
-
-                  if (resultContext.logs.length > 0) {
-                    automationTriggered = true
-                    break
-                  }
-                }
-              }
-            }
-          }
-        } catch (autoErr) {
-          console.error('[Webhook Automations] Error processing automation rule:', autoErr)
-        }
-
-        if (automationTriggered) {
-          console.log('[Webhook] Automation triggered, skipping AI agent.');
-          continue;
-        }
-
-        // -------------------------------------------------------------
-        // NEW: AI Agents integration
-        // -------------------------------------------------------------
-        try {
-          const assignedAgentId = await AgentAssignmentResolver.resolveAgentForConversation(organizationId, contactId, conversationId);
-          if (assignedAgentId) {
-            console.log(`[Webhook POST] Conversation ${conversationId} is assigned to AI Agent ${assignedAgentId}`);
-
-            const { data: userConfig } = await supabaseAdmin
-              .from('whatsapp_config')
-              .select('access_token_encrypted, phone_number_id')
-              .eq('organization_id', organizationId)
-              .maybeSingle();
-
-            let accessToken = '';
-            let resolvedPhoneId = phoneNumberId;
-            if (userConfig?.access_token_encrypted) {
-              accessToken = decrypt(userConfig.access_token_encrypted);
-              resolvedPhoneId = userConfig.phone_number_id || phoneNumberId;
-              
-              // Mark as typing before AI processing
-              await markAsTyping({
-                phoneNumberId: resolvedPhoneId,
-                accessToken,
-                to: customerPhone,
-              });
-            }
-
-            const aiResponseText = await AgentRuntime.handleMessage(organizationId, assignedAgentId, conversationId, contactId, contentText, customerPhone);
-            
-            if (aiResponseText && aiResponseText.trim() !== '' && accessToken) {
-              const sendRes = await sendTextMessage({
-                phoneNumberId: resolvedPhoneId,
-                accessToken,
-                to: customerPhone,
-                text: aiResponseText,
-              });
-
-                await supabaseAdmin.from('messages').insert({
-                  conversation_id: conversationId,
-                  organization_id: organizationId,
-                  direction: 'outbound',
-                  message_type: 'text',
-                  content_text: aiResponseText,
-                  wamid: sendRes.messageId,
-                  status: 'sent',
-                  created_at: new Date().toISOString(),
-                });
-
-                await supabaseAdmin.from('conversations')
-                  .update({
-                    last_message_text: aiResponseText,
-                    last_message_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString(),
-                  })
-                  .eq('id', conversationId);
-              }
-            
-
-            // Done handling with AI agent
-            continue;
-          }
-        } catch (agentErr) {
-          console.error('[Webhook POST] Error executing AI Agent:', agentErr);
-          // Fallback to legacy automations on error
-        }
-      }
-
-      // 2. Process Status Updates (sent → delivered → read)
-      const statuses = value.statuses ?? []
-      for (const status of statuses) {
-        if (status.id && status.status) {
-          console.log(`[Webhook POST] Status update received: WAMID=${status.id}, STATUS=${status.status}, RECIPIENT=${status.recipient_id}`);
-          if (status.errors) {
-            console.error(`[Webhook POST] Status update contains errors:`, JSON.stringify(status.errors));
-          }
-          const { error: updateErr } = await supabaseAdmin
-            .from('messages')
-            .update({ status: status.status })
-            .eq('wamid', status.id)
-            
-          if (updateErr) {
-            console.error(`[Webhook POST] Failed to update status for WAMID ${status.id}:`, updateErr);
-          }
-        }
-      }
+    for (const status of value.statuses ?? []) {
+      if (!status.id || !status.status) continue
+      const reason = status.errors?.[0]
+      const { error: statusError } = await supabaseAdmin.rpc('apply_message_status', {
+        p_phone_number_id: phoneNumberId,
+        p_wamid: status.id,
+        p_status: status.status === 'played' ? 'read' : status.status,
+        p_error: reason ? explain(reason.code, reason.error_data?.details || reason.title) : null,
+      })
+      if (statusError) console.error(`[Webhook] status of ${status.id} not saved`, statusError.message)
     }
   }
 
-  return NextResponse.json({ success: true }, { status: 200 })
+  after(async () => {
+    for (const react of reactions) await react().catch((e) => console.error('[Webhook] reaction failed', e))
+    await tick().catch((e) => console.error('[Webhook] scheduler failed', e))
+  })
+
+  // Not stored: Meta delivers again later, already stored messages are skipped by then
+  return failed
+    ? NextResponse.json({ error: 'Traitement incomplet' }, { status: 500 })
+    : NextResponse.json({ success: true })
 }

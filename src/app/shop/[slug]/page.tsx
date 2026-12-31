@@ -1,34 +1,39 @@
-import { createClient } from '@supabase/supabase-js'
-import ShopClient from './shop-client'
+import { cache } from 'react'
+import type { Metadata } from 'next'
 import { notFound } from 'next/navigation'
+import { PaymentReturn } from '@/components/shop/payment-return'
+import { Storefront } from '@/components/shop/storefront'
+import { sellableProducts } from '@/lib/commerce/cart'
+import { supabaseAdmin } from '@/lib/supabase/admin'
 
-export const revalidate = 60 // Revalidate cache every minute
+export const revalidate = 60
 
-export default async function ShopPage({ params }: { params: { slug: string } }) {
-  // Use anon key for public fetching, or service role. Anon key is fine because we set up public policies.
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-  )
+type Props = { params: Promise<{ slug: string }> }
 
-  const { data: org } = await supabase
-    .from('organizations')
-    .select('*')
-    .eq('slug', params.slug)
-    .single()
+// Only these columns are public
+const shopOf = cache(async (slug: string) => {
+  const { data } = await supabaseAdmin.from('organizations').select('id, name, slug, logo_url, theme_color, description').eq('slug', slug).maybeSingle()
+  return data
+})
 
-  if (!org) {
-    notFound()
-  }
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const shop = await shopOf((await params).slug)
+  if (!shop) return {}
+  const description = shop.description || `Commandez chez ${shop.name}.`
+  return { title: shop.name, description, openGraph: { title: shop.name, description, type: 'website', images: shop.logo_url ? [shop.logo_url] : [] } }
+}
 
-  const { data: products } = await supabase
-    .from('products')
-    .select('*')
-    .eq('organization_id', org.id)
-    .eq('is_active', true)
-    .order('created_at', { ascending: false })
-
+export default async function ShopPage({ params }: Props) {
+  const shop = await shopOf((await params).slug)
+  if (!shop) notFound()
+  const [{ data: products }, { data: number }] = await Promise.all([
+    sellableProducts(shop.id).order('name').limit(500),
+    supabaseAdmin.from('whatsapp_config').select('display_phone_number').eq('organization_id', shop.id).order('is_default', { ascending: false }).limit(1).maybeSingle(),
+  ])
   return (
-    <ShopClient organization={org} initialProducts={products || []} />
+    <main className="min-h-dvh bg-background">
+      <Storefront shop={{ ...shop, phone: number?.display_phone_number }} products={(products ?? []).map(({ id, name, description, price, currency, image_url }) => ({ id, name, description, price: Number(price), currency, image_url }))} />
+      <PaymentReturn shopId={shop.id} shopName={shop.name} />
+    </main>
   )
 }

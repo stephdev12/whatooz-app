@@ -1,5 +1,8 @@
 import crypto from 'crypto';
 
+/** Meta sends a 128-bit key */
+const cipherOf = (key: Buffer) => (key.length === 32 ? 'aes-256-gcm' : 'aes-128-gcm') as 'aes-128-gcm'
+
 /**
  * Utility class for decrypting and encrypting WhatsApp Flows Data Exchange requests.
  * Conforms to Meta's technical documentation for Flow Endpoints.
@@ -45,7 +48,7 @@ export class FlowCrypto {
       const authTag = payloadBuffer.subarray(payloadBuffer.length - tagLength);
 
       // 3. Decrypt the payload
-      const decipher = crypto.createDecipheriv('aes-256-gcm', decryptedAesKey, iv);
+      const decipher = crypto.createDecipheriv(cipherOf(decryptedAesKey), decryptedAesKey, iv, { authTagLength: tagLength });
       decipher.setAuthTag(authTag);
 
       let decrypted = decipher.update(ciphertext, undefined, 'utf8');
@@ -78,7 +81,7 @@ export class FlowCrypto {
         flippedIv[i] = ~ivBuffer[i];
       }
 
-      const cipher = crypto.createCipheriv('aes-256-gcm', aesKeyBuffer, flippedIv);
+      const cipher = crypto.createCipheriv(cipherOf(aesKeyBuffer), aesKeyBuffer, flippedIv);
       
       let encrypted = cipher.update(JSON.stringify(responsePayload), 'utf8');
       encrypted = Buffer.concat([encrypted, cipher.final()]);

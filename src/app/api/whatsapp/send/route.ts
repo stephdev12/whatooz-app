@@ -1,489 +1,189 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { isOwnFile } from '@/lib/files'
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { addressOf } from '@/lib/format'
+import { getSubscriptionState } from '@/lib/quota'
+import { HUMAN_TAKEOVER_MS } from '@/lib/ai/settings'
+import { resolveTemplate } from '@/lib/campaigns/send'
+import { buildTemplateComponents, missingFields, renderTemplate, type Filling } from '@/lib/templates/fill'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import {
-  sendTextMessage,
-  sendTemplateMessage,
-  sendMediaMessage,
-  sendFlowMessage,
-  sendProductMessage,
-  getWabaFlowDetails,
-  type MediaKind,
-} from '@/lib/whatsapp/meta-api'
+import { recordOutbound } from '@/lib/whatsapp/outbound'
+import { ASK_NUMBER } from '@/lib/whatsapp/texts'
+import { sendContactRequest, sendFlowMessage, sendMediaMessage, sendProductMessage, sendTemplateMessage, sendTextMessage } from '@/lib/whatsapp/meta-api'
+import { openingOf } from '@/lib/whatsapp/flows/code'
 
 export const dynamic = 'force-dynamic'
 
-/**
- * POST /api/whatsapp/send — Send a message via WhatsApp Cloud API.
- *
- * Body:
- * - conversationId?: string
- * - to: string (phone number E.164)
- * - type: 'text' | 'template' | 'flow' | 'image' | 'video' | 'document' | 'audio'
- * - text?: string (for type=text)
- * - templateName?: string (for type=template)
- * - languageCode?: string (for type=template)
- * - headerImageUrl?: string (for template with image header)
- * - bodyVariables?: string[] (for template variables)
- * - components?: Array<Record<string, unknown>>
- * - flowId?: string (for type=flow)
- * - flowCta?: string (for type=flow)
- * - bodyText?: string (for type=flow)
- * - headerText?: string (for type=flow)
- * - footerText?: string (for type=flow)
- * - mediaUrl?: string (for media types)
- * - mediaId?: string (for media types)
- * - caption?: string
- */
-export async function POST(request: NextRequest) {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+const Body = z
+  .object({
+    /** An existing conversation, or the number to write to */
+    conversationId: z.string().uuid().nullish(),
+    to: z.string().transform(addressOf).nullish(),
+    phoneNumberId: z.string().max(40).nullish(),
+    replyToMessageId: z.string().uuid().nullish(),
+  })
+  .and(
+    z.discriminatedUnion('type', [
+      z.object({ type: z.literal('text'), text: z.string().trim().min(1, 'Message vide').max(4096) }),
+      z.object({ type: z.literal('template'), templateName: z.string().min(1), languageCode: z.string().optional(), variables: z.record(z.string(), z.any()).default({}) }),
+      z.object({ type: z.literal('flow'), flowId: z.string().uuid(), text: z.string().max(1024).optional() }),
+      z.object({
+        type: z.enum(['image', 'video', 'document', 'audio']),
+        mediaId: z.string().regex(/^\d+$/).optional(),
+        /** A file of this workspace in our storage */
+        mediaUrl: z.string().url().optional(),
+        caption: z.string().trim().max(1024).optional(),
+        filename: z.string().max(240).optional(),
+      }),
+      z.object({ type: z.literal('contact_request') }),
+      z.object({ type: z.literal('product'), productId: z.string().uuid(), text: z.string().max(1024).optional() }),
+    ])
+  )
+
+const refuse = (error: string, status = 400) => NextResponse.json({ error }, { status })
+
+/** Sends one message from the inbox and saves it in the conversation. */
+export async function POST(request: Request) {
+  const g = await requireOrgMember(request, { minRole: 'AGENT' })
+  if (!g.ok) return g.response
+  const organizationId = g.ctx.orgId
+  const parsed = Body.safeParse(await request.json().catch(() => null))
+  if (!parsed.success) return refuse(parsed.error.issues[0]?.message ?? 'Message invalide')
+  const body = parsed.data
+
+  if ((await getSubscriptionState(organizationId)).locked) {
+    return NextResponse.json({ error: 'Votre essai est terminé. Choisissez un forfait pour envoyer des messages.', code: 'subscription_inactive' }, { status: 402 })
   }
 
-  const organizationId = request.headers.get('x-organization-id')
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Organization ID is required' }, { status: 400 })
-  }
-
-  const body = await request.json()
-  console.log('--- WHATSAPP SEND INCOMING BODY ---', JSON.stringify(body, null, 2))
-  const {
-    conversationId,
-    to,
-    type,
-    text,
-    templateName,
-    languageCode,
-    headerImageUrl,
-    bodyVariables,
-    components,
-    flowId,
-    flowCta,
-    bodyText,
-    headerText,
-    footerText,
-    screen,
-    mediaUrl,
-    mediaId,
-    caption,
-    catalogId,
-    productRetailerId,
-    phoneNumberId: requestedPhoneNumberId,
-    replyToMessageId,
-    reply_to_message_id,
-  } = body
-
-  if (!to || !type) {
-    return NextResponse.json(
-      { error: 'to and type are required' },
-      { status: 400 }
-    )
-  }
-
-  // Check if conversation already has an assigned phone_number_id
-  let targetPhoneNumberId = requestedPhoneNumberId
-  let existingConvoData: any = null
-  if (conversationId) {
-    const { data: c } = await supabaseAdmin
+  let conversation: { id: string; contact_phone: string; contact_name: string | null; phone_number_id: string | null } | null = null
+  if (body.conversationId) {
+    const { data } = await supabaseAdmin
       .from('conversations')
-      .select('id, phone_number_id')
-      .eq('id', conversationId)
+      .select('id, contact_phone, contact_name, phone_number_id')
+      .eq('id', body.conversationId)
+      .eq('organization_id', organizationId)
       .maybeSingle()
-    if (c) {
-      existingConvoData = c
-      if (!targetPhoneNumberId && c.phone_number_id) {
-        targetPhoneNumberId = c.phone_number_id
-      }
-    }
+    if (!data) return refuse('Conversation introuvable', 404)
+    conversation = data
   }
+  const to = conversation?.contact_phone ?? body.to
+  if (!to || to.length < 8) return refuse('Numéro invalide. Écrivez-le avec l’indicatif du pays.')
 
-  // Load WhatsApp config for targeted or default number
-  let configQuery = supabaseAdmin
-    .from('whatsapp_config')
-    .select('*')
-    .eq('organization_id', organizationId)
-
-  if (targetPhoneNumberId) {
-    configQuery = configQuery.eq('phone_number_id', targetPhoneNumberId)
-  } else {
-    configQuery = configQuery.order('is_default', { ascending: false })
-  }
-
-  const { data: configs } = await configQuery.limit(1)
-  const config = configs?.[0]
-
-  if (!config?.access_token_encrypted || !config.phone_number_id) {
-    return NextResponse.json(
-      { error: 'WhatsApp not configured. Go to Settings.' },
-      { status: 400 }
-    )
-  }
-
+  const config: any = await getWhatsAppConfig({ organizationId, phoneNumberId: body.phoneNumberId ?? conversation?.phone_number_id })
+  if (!config?.access_token_encrypted || !config.phone_number_id) return refuse('Aucun numéro WhatsApp connecté. Reliez-en un dans les réglages.')
   const accessToken = decrypt(config.access_token_encrypted)
-  const phoneNumberId = config.phone_number_id
+  const phoneNumberId = config.phone_number_id as string
 
-  // Contextual Quote Reply resolution
-  const targetReplyId = replyToMessageId || reply_to_message_id
-  let contextMessageId: string | undefined = undefined
-  let quotedMessageData: any = null
-
-  if (targetReplyId) {
-    const { data: replyMsg } = await supabaseAdmin
+  let quoted: { id: string; wamid: string; content_text: string; message_type: string } | null = null
+  if (body.replyToMessageId) {
+    const { data } = await supabaseAdmin
       .from('messages')
       .select('id, wamid, content_text, message_type')
-      .eq('id', targetReplyId)
-      .maybeSingle()
-
-    if (replyMsg?.wamid) {
-      contextMessageId = replyMsg.wamid
-      quotedMessageData = {
-        id: replyMsg.id,
-        text: replyMsg.content_text,
-        type: replyMsg.message_type,
-      }
-    }
-  }
-
-  let result
-  try {
-    switch (type) {
-      case 'text':
-        if (!text) {
-          return NextResponse.json(
-            { error: 'text is required for text messages' },
-            { status: 400 }
-          )
-        }
-        result = await sendTextMessage({
-          phoneNumberId,
-          accessToken,
-          to,
-          text,
-          contextMessageId,
-        })
-        break
-
-      case 'template': {
-        if (!templateName || !languageCode) {
-          return NextResponse.json(
-            { error: 'templateName and languageCode are required' },
-            { status: 400 }
-          )
-        }
-
-        // Build Meta template components (header image, body parameters)
-        console.log('--- TEST SEND COMPONENTS ---', JSON.stringify(components, null, 2));
-        let resolvedComponents: Array<Record<string, unknown>> = components || []
-        if (resolvedComponents.length === 0) {
-          const comps: Array<Record<string, unknown>> = []
-          if (headerImageUrl) {
-            comps.push({
-              type: 'header',
-              parameters: [
-                {
-                  type: 'image',
-                  image: { link: headerImageUrl },
-                },
-              ],
-            })
-          }
-          if (bodyVariables && Array.isArray(bodyVariables) && bodyVariables.length > 0) {
-            comps.push({
-              type: 'body',
-              parameters: bodyVariables.map((val: string) => ({
-                type: 'text',
-                text: String(val),
-              })),
-            })
-          }
-          if (comps.length > 0) {
-            resolvedComponents = comps
-          }
-        }
-
-        result = await sendTemplateMessage({
-          phoneNumberId,
-          accessToken,
-          to,
-          templateName,
-          languageCode,
-          components: resolvedComponents.length > 0 ? resolvedComponents : undefined,
-        })
-        break
-      }
-
-      case 'flow': {
-        if (!flowId) {
-          return NextResponse.json(
-            { error: 'flowId is required for flow messages' },
-            { status: 400 }
-          )
-        }
-
-        const { data: flowRow } = await supabaseAdmin
-          .from('whatsapp_flows')
-          .select('*')
-          .or(`id.eq.${flowId},meta_flow_id.eq.${flowId}`)
-          .maybeSingle()
-
-        // Dynamically resolve the first screen from local flow_json or live Meta API
-        let targetScreen = screen
-        if (!targetScreen || targetScreen === 'INIT') {
-          if (flowRow?.flow_json?.screens?.[0]?.id) {
-            targetScreen = flowRow.flow_json.screens[0].id
-          } else if (flowRow?.meta_flow_id) {
-            try {
-              const details = await getWabaFlowDetails({
-                flowId: flowRow.meta_flow_id,
-                accessToken,
-              })
-              let parsedJson: any = details.flow_json
-              if (typeof parsedJson === 'string') {
-                parsedJson = JSON.parse(parsedJson)
-              }
-              if (parsedJson?.screens?.[0]?.id) {
-                targetScreen = parsedJson.screens[0].id
-                await supabaseAdmin
-                  .from('whatsapp_flows')
-                  .update({ flow_json: parsedJson })
-                  .eq('id', flowRow.id)
-              }
-            } catch (fetchErr) {
-              console.warn('[Send Flow] Could not fetch live flow_json from Meta:', fetchErr)
-            }
-          }
-        }
-
-        if (!targetScreen) {
-          targetScreen = 'INIT'
-        }
-
-        const defaultCta =
-          flowRow?.flow_json?._ui_meta?.flow_cta ||
-          (flowRow as any)?.flow_cta ||
-          'Ouvrir le formulaire'
-        const defaultBody =
-          flowRow?.flow_json?._ui_meta?.body_text ||
-          (flowRow as any)?.body_text ||
-          (flowRow?.name
-            ? `Voici le formulaire "${flowRow.name}". Cliquez ci-dessous pour le remplir :`
-            : 'Veuillez compléter ce formulaire pour continuer.')
-        const defaultHeader =
-          flowRow?.flow_json?._ui_meta?.header_text || (flowRow as any)?.header_text
-        const defaultHeaderImage =
-          flowRow?.flow_json?._ui_meta?.header_image_url || (flowRow as any)?.header_image_url
-        const defaultFooter =
-          flowRow?.flow_json?._ui_meta?.footer_text || (flowRow as any)?.footer_text
-
-        const resolvedFlowCta = flowCta || defaultCta
-        const resolvedBodyText = bodyText || text || defaultBody
-        const resolvedHeaderText = headerText || defaultHeader
-        const resolvedHeaderImageUrl = headerImageUrl || defaultHeaderImage
-        const resolvedFooterText = footerText || defaultFooter
-
-        const targetMetaFlowId =
-          flowRow?.meta_flow_id && /^\d+$/.test(flowRow.meta_flow_id)
-            ? flowRow.meta_flow_id
-            : /^\d+$/.test(flowId)
-              ? flowId
-              : null
-
-        if (!targetMetaFlowId) {
-          return NextResponse.json(
-            {
-              error:
-                "Ce flux WhatsApp n'a pas encore d'identifiant Meta valide ou n'est pas synchronisé. Veuillez d'abord l'enregistrer dans le Flow Builder.",
-            },
-            { status: 400 }
-          )
-        }
-
-        try {
-          result = await sendFlowMessage({
-            phoneNumberId,
-            accessToken,
-            to,
-            flowId: targetMetaFlowId,
-            flowToken: `${targetMetaFlowId}_${Date.now()}`,
-            flowCta: resolvedFlowCta,
-            bodyText: resolvedBodyText,
-            headerText: resolvedHeaderText,
-            headerImageUrl: resolvedHeaderImageUrl,
-            footerText: resolvedFooterText,
-            screen: targetScreen,
-            mode: flowRow?.status === 'DRAFT' ? 'draft' : undefined,
-            contextMessageId,
-          })
-        } catch (sendErr: any) {
-          // If Meta reports that the specified screen is not allowed, auto-retry with allowed screen!
-          const match = sendErr.message?.match(/Allowed screen name is:\s*([A-Za-z0-9_]+)/)
-          if (match && match[1] && match[1] !== targetScreen) {
-            console.log(`[Send Flow] Retrying with Meta's allowed first screen: "${match[1]}"`)
-            result = await sendFlowMessage({
-              phoneNumberId,
-              accessToken,
-              to,
-              flowId: targetMetaFlowId,
-              flowToken: `${targetMetaFlowId}_${Date.now()}`,
-              flowCta: resolvedFlowCta,
-              bodyText: resolvedBodyText,
-              headerText: resolvedHeaderText,
-              headerImageUrl: resolvedHeaderImageUrl,
-              footerText: resolvedFooterText,
-              screen: match[1],
-              mode: flowRow?.status === 'DRAFT' ? 'draft' : undefined,
-              contextMessageId,
-            })
-          } else {
-            throw sendErr
-          }
-        }
-        break
-      }
-
-      case 'image':
-      case 'video':
-      case 'document':
-      case 'audio':
-        if (!mediaUrl && !mediaId) {
-          return NextResponse.json(
-            { error: 'mediaUrl or mediaId is required for media messages' },
-            { status: 400 }
-          )
-        }
-        result = await sendMediaMessage({
-          phoneNumberId,
-          accessToken,
-          to,
-          mediaKind: type as MediaKind,
-          mediaUrl,
-          mediaId,
-          caption,
-          contextMessageId,
-        })
-        break
-
-      case 'product':
-        if (!catalogId || !productRetailerId) {
-          return NextResponse.json(
-            { error: 'catalogId and productRetailerId are required for product messages' },
-            { status: 400 }
-          )
-        }
-        result = await sendProductMessage({
-          phoneNumberId,
-          accessToken,
-          to,
-          catalogId,
-          productRetailerId,
-          bodyText,
-          footerText,
-          contextMessageId,
-        })
-        break
-
-      default:
-        return NextResponse.json(
-          { error: `Unsupported message type: ${type}` },
-          { status: 400 }
-        )
-    }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Send failed'
-    return NextResponse.json({ error: message }, { status: 500 })
-  }
-
-  // Persist the sent message
-  const contentText =
-    type === 'text'
-      ? text
-      : type === 'template'
-        ? `[Template: ${templateName}]`
-        : type === 'flow'
-          ? `[WhatsApp Flow: ${flowCta || 'Formulaire'}]`
-          : `[${type}]${caption ? ': ' + caption : ''}`
-
-  // Find or create conversation if conversationId is missing
-  let activeConvoId = conversationId
-  if (!activeConvoId) {
-    const { data: existingConvo } = await supabaseAdmin
-      .from('conversations')
-      .select('id')
+      .eq('id', body.replyToMessageId)
       .eq('organization_id', organizationId)
-      .eq('contact_phone', to)
       .maybeSingle()
+    if (data?.wamid) quoted = data
+  }
+  const common = { phoneNumberId, accessToken, to, contextMessageId: quoted?.wamid }
 
-    if (existingConvo) {
-      activeConvoId = existingConvo.id
-    } else {
-      // Try to fetch name from contacts table first
-      const { data: contact } = await supabaseAdmin
-        .from('contacts')
-        .select('name')
-        .eq('organization_id', organizationId)
-        .eq('phone', to)
-        .maybeSingle()
-        
-      const contactName = contact?.name || to
-
-      const { data: newConvo } = await supabaseAdmin
-        .from('conversations')
-        .insert({
-          organization_id: organizationId,
-          phone_number_id: phoneNumberId,
-          contact_phone: to,
-          contact_name: contactName,
-          status: 'open',
-          has_replied: true,
-          last_message_text: contentText,
-          last_message_at: new Date().toISOString(),
-        })
-        .select('id')
-        .single()
-      if (newConvo) {
-        activeConvoId = newConvo.id
+  let sent: { messageId: string }
+  let text: string
+  let media: Record<string, unknown> = {}
+  try {
+    switch (body.type) {
+      case 'text':
+        text = body.text
+        sent = await sendTextMessage({ ...common, text })
+        break
+      case 'contact_request':
+        text = ASK_NUMBER
+        sent = await sendContactRequest({ phoneNumberId, accessToken, to, bodyText: text })
+        break
+      case 'template': {
+        const template = await resolveTemplate(organizationId, { templateName: body.templateName, templateLanguage: body.languageCode }, config.waba_id, accessToken)
+        const filling = body.variables as Filling
+        const missing = missingFields(template.components, filling)
+        if (missing.length) return refuse(`À compléter : ${missing.map((f) => f.label).join(', ')}`)
+        const { data: org } = await supabaseAdmin.from('organizations').select('name').eq('id', organizationId).maybeSingle()
+        const components = buildTemplateComponents(template.components, filling, { name: conversation?.contact_name, phone: to }, org?.name || '')
+        text = renderTemplate(template.components, components, `Modèle ${template.name}`)
+        sent = await sendTemplateMessage({ phoneNumberId, accessToken, to, templateName: template.name, languageCode: template.language, components })
+        break
       }
+      case 'flow': {
+        const { data: flow } = await supabaseAdmin.from('whatsapp_flows').select('*').eq('id', body.flowId).eq('organization_id', organizationId).maybeSingle()
+        if (!flow) return refuse('Formulaire introuvable', 404)
+        if (!/^\d+$/.test(flow.meta_flow_id ?? '')) return refuse('Publiez d’abord ce formulaire.')
+        const meta = flow.flow_json?._ui_meta ?? {}
+        text = body.text || meta.body_text || `Remplissez « ${flow.name} » en touchant le bouton.`
+        sent = await sendFlowMessage({
+          ...common,
+          flowId: flow.meta_flow_id,
+          flowToken: `${flow.meta_flow_id}_${Date.now()}`,
+          flowCta: meta.flow_cta || 'Ouvrir',
+          bodyText: text,
+          headerText: meta.header_text || undefined,
+          headerImageUrl: meta.header_image_url || undefined,
+          footerText: meta.footer_text || undefined,
+          ...openingOf(flow.flow_json),
+          mode: flow.status === 'DRAFT' ? 'draft' : undefined,
+        })
+        break
+      }
+      case 'product': {
+        const { data: product } = await supabaseAdmin
+          .from('meta_catalog_products')
+          .select('retailer_id, name, image_url, meta_catalogs(meta_catalog_id)')
+          .eq('id', body.productId)
+          .eq('organization_id', organizationId)
+          .maybeSingle()
+        const catalog = [product?.meta_catalogs].flat()[0] as { meta_catalog_id: string } | undefined
+        if (!product || !catalog) return refuse('Produit introuvable', 404)
+        text = product.name
+        media = { media_url: product.image_url }
+        sent = await sendProductMessage({ ...common, catalogId: catalog.meta_catalog_id, productRetailerId: product.retailer_id, bodyText: body.text })
+        break
+      }
+      default:
+        if (!body.mediaId && !isOwnFile(body.mediaUrl, organizationId)) return refuse('Fichier manquant')
+        text = body.caption || (body.type === 'document' && body.filename) || `[${body.type}]`
+        media = { media_url: body.mediaId ?? body.mediaUrl, media_caption: body.type === 'document' ? body.filename ?? null : body.caption ?? null }
+        sent = await sendMediaMessage({
+          ...common,
+          mediaKind: body.type,
+          mediaId: body.mediaId,
+          mediaUrl: body.mediaUrl,
+          caption: body.type === 'audio' ? undefined : body.caption,
+          filename: body.filename,
+        })
     }
+  } catch (e) {
+    return refuse(e instanceof Error ? e.message : 'Envoi refusé', 422)
   }
 
-  const { data: message, error: insertError } = await supabaseAdmin
-    .from('messages')
-    .insert({
-      conversation_id: activeConvoId,
-      organization_id: organizationId,
-      phone_number_id: phoneNumberId,
-      direction: 'outbound',
-      message_type: type,
-      content_text: contentText,
-      media_url: mediaUrl || mediaId || null,
-      wamid: result.messageId,
-      status: 'sent',
-      reply_to_message_id: targetReplyId || null,
-      context_wamid: contextMessageId || null,
-      quoted_content: quotedMessageData,
-      sender_user_id: user.id,
-    })
-    .select()
-    .single()
-
-  // Update conversation last_message and has_replied
-  if (activeConvoId) {
-    await supabaseAdmin
-      .from('conversations')
-      .update({
-        last_message_text: contentText,
-        last_message_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        has_replied: true,
-        phone_number_id: phoneNumberId,
-      })
-      .eq('id', activeConvoId)
-  }
-
-  return NextResponse.json({ success: true, messageId: result.messageId, message, conversationId: activeConvoId })
+  const { message, conversationId } = await recordOutbound({
+    organizationId,
+    conversationId: conversation?.id,
+    phoneNumberId,
+    to,
+    type: body.type,
+    text,
+    wamid: sent.messageId,
+    extra: {
+      ...media,
+      reply_to_message_id: quoted?.id ?? null,
+      context_wamid: quoted?.wamid ?? null,
+      quoted_content: quoted ? { id: quoted.id, text: quoted.content_text, type: quoted.message_type } : null,
+      sender_user_id: g.ctx.user.id,
+    },
+  })
+  // A person answered: the assistant leaves them the conversation for a while
+  await supabaseAdmin
+    .from('conversations')
+    .update({ assistant_paused_until: new Date(Date.now() + HUMAN_TAKEOVER_MS).toISOString() })
+    .eq('id', conversationId)
+  return NextResponse.json({ message, conversationId })
 }

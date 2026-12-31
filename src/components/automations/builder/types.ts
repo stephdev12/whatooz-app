@@ -1,12 +1,10 @@
 import { Node, Edge } from '@xyflow/react'
 
-export type BuilderNodeType = 'triggerNode' | 'actionNode' | 'conditionNode' | 'delayNode'
+export type BuilderNodeType = 'triggerNode' | 'actionNode' | 'conditionNode' | 'delayNode' | 'waitNode'
 
 export type TriggerType =
   | 'keyword'
   | 'first_message'
-  | 'new_contact'
-  | 'menu_click'
   | 'flow_completed'
   | 'order_created'
   | 'payment_confirmed'
@@ -15,6 +13,7 @@ export type TriggerType =
 
 export type ActionType =
   | 'send_message'
+  | 'send_choices'
   | 'send_template'
   | 'send_flow'
   | 'send_product'
@@ -46,9 +45,8 @@ export type ConditionOperator =
   | 'not_empty'
 
 export interface BaseNodeData extends Record<string, unknown> {
-  label: string
-  executionStatus?: 'idle' | 'running' | 'success' | 'error'
-  executionError?: string
+  /** Name chosen by the person, when there is one */
+  label?: string
 }
 
 export interface TriggerNodeData extends BaseNodeData {
@@ -120,13 +118,20 @@ export interface ActionNodeData extends BaseNodeData {
     telegramParseMode?: 'HTML' | 'Markdown' | 'None'
 
     // Google Sheets Node Options
-    sheetsOperation?: 'append_row' | 'read_rows' | 'clear'
+    sheetsOperation?: 'append_row' | 'read_rows' | 'update_row' | 'clear'
     sheetsAuthMode?: 'api_key_or_token' | 'webhook_url'
     sheetsSpreadsheetId?: string
     sheetsSheetName?: string
     sheetsApiKeyOrToken?: string
     sheetsWebhookUrl?: string
     sheetsRowData?: string // JSON or columns
+    // OAuth mode
+    sheetsConnectionId?: string
+    sheetsSpreadsheetTitle?: string
+    sheetsColumns?: Array<{ column: string; value: string }>
+    sheetsAutoMapFlow?: boolean
+    sheetsLookupColumn?: string
+    sheetsLookupValue?: string
 
     // Google Calendar Node Options
     calendarOperation?: 'create_event' | 'list_events'
@@ -153,6 +158,18 @@ export interface ConditionNodeData extends BaseNodeData {
   conditionField?: string // e.g. 'message.text', 'contact.name', 'flow.response.choice'
   conditionType: ConditionOperator
   conditionValue: string
+}
+
+/**
+ * "Attendre" node (n8n Wait equivalent), durable across requests:
+ * - reply: waits for the contact's next WhatsApp message
+ * - flow_response: waits for the WhatsApp Flow sent earlier in this run
+ * Outputs: 'received' (main) and 'timeout'.
+ */
+export interface WaitNodeData extends BaseNodeData {
+  waitFor: 'reply' | 'flow_response'
+  timeoutMinutes?: number
+  saveAs?: string // variable name for the reply text
 }
 
 export interface DelayNodeData extends BaseNodeData {
@@ -183,6 +200,10 @@ export interface WorkflowExecutionContext {
   payment?: Record<string, any>
   variables?: Record<string, any>
   steps: Record<string, any>
+  /** Set by the engine when a branch must wait (delay / reply / flow response). */
+  pauses?: WorkflowPause[]
+  runId?: string
+  phoneNumberId?: string
   logs: Array<{
     nodeId: string
     nodeType: string
@@ -192,4 +213,15 @@ export interface WorkflowExecutionContext {
     error?: string
     timestamp: string
   }>
+}
+
+export interface WorkflowPause {
+  kind: 'delay' | 'reply' | 'flow_response'
+  nodeId: string
+  /** ISO date: delay end, or timeout for reply / flow_response */
+  resumeAt?: string
+  flowToken?: string
+  saveAs?: string
+  nextNodeIds: string[]
+  timeoutNodeIds: string[]
 }

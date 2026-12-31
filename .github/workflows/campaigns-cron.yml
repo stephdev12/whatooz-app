@@ -2,7 +2,7 @@ name: Scheduled Campaigns Cron
 
 on:
   schedule:
-    # Run every 5 minutes
+    # Every 5 minutes: scheduled campaigns, workflow delays/timeouts, payment reconciliation
     - cron: '*/5 * * * *'
   workflow_dispatch:
 
@@ -12,4 +12,4 @@ jobs:
     steps:
       - name: Ping Whatooz Campaigns Cron Endpoint
         run: |
-          curl -s -f https://whatooz.space/api/whatsapp/campaigns/cron || true
+          curl -sS -f --retry 2 --max-time 90 -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" https://whatooz.space/api/whatsapp/campaigns/cron

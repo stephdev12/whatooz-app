@@ -1,133 +1,61 @@
-import { FlowVersion, ComponentType, isComponentSupported } from './registry';
+import { filesOf, isPicker } from './parser'
+import { isComponentSupported, type ComponentType, type FlowVersion } from './registry'
 
-/**
- * Interface representing the visual state from our React Flow canvas.
- */
+/** One page of a form, as edited. */
 export interface VisualScreen {
-  id: string;
-  title: string;
-  terminal?: boolean;
-  components: VisualComponent[];
-  successAction?: VisualAction;
-  errorAction?: VisualAction;
+  id: string
+  title: string
+  terminal?: boolean
+  components: VisualComponent[]
+  successAction?: { type: 'navigate'; nextScreenId: string }
 }
 
 export interface VisualComponent {
-  id: string;
-  type: ComponentType;
-  label?: string;
-  name?: string;
-  required?: boolean;
-  helper_text?: string;
-  description?: string;
-  options?: Array<{ id: string; title: string; description?: string }>;
-  // Actions that can be triggered by specific components (e.g., Footer)
-  onClickAction?: VisualAction;
-  // Allow additional dynamic properties from Meta schema
-  [key: string]: any;
+  id: string
+  type: ComponentType
+  label?: string
+  /** Key of the answer */
+  name?: string
+  required?: boolean
+  helper_text?: string
+  /** Photo and Document: how many can be sent */
+  max_files?: number
+  options?: { id: string; title: string; description?: string }[]
+  // Other properties of Meta's format are carried along
+  [key: string]: any
 }
 
-export type VisualAction = 
-  | { type: 'navigate'; nextScreenId: string }
-  | { type: 'complete'; payload: Record<string, any> }
-  | { type: 'data_exchange'; payload: Record<string, any> };
+const QUESTIONS = ['TextInput', 'TextArea', 'Dropdown', 'RadioButtons', 'RadioButtonsGroup', 'CheckboxGroup', 'DatePicker', 'OptIn', 'PhotoPicker', 'DocumentPicker']
+const CHOICES = ['Dropdown', 'RadioButtons', 'RadioButtonsGroup', 'CheckboxGroup']
 
-export interface ValidationResult {
-  isValid: boolean;
-  errors: string[];
-}
-
-/**
- * Validates the visual graph and configuration before serialization.
- */
-export class FlowValidator {
-  
-  static validate(screens: VisualScreen[], version: FlowVersion): ValidationResult {
-    const errors: string[] = [];
-    
-    if (!screens || screens.length === 0) {
-      return { isValid: false, errors: ['Le Flow doit contenir au moins un écran.'] };
-    }
-
-    const screenIds = new Set(screens.map(s => s.id));
-    const reachableScreens = new Set<string>();
-    
-    // Assume the first screen in the array is the initial screen, or look for 'MAIN_SCREEN'
-    // Usually Meta assumes the first screen or the screen named explicitly as start.
-    reachableScreens.add(screens[0].id);
-    
-    let hasTerminalScreen = false;
-
-    screens.forEach(screen => {
-      // 1. Validate Components against Version
-      screen.components.forEach(comp => {
-        if (!isComponentSupported(comp.type, version)) {
-          errors.push(`L'écran "${screen.title}" utilise le composant "${comp.type}" qui n'est pas supporté par la version Meta ${version}.`);
-        }
-        
-        // Ensure form inputs have a name
-        if (['TextInput', 'TextArea', 'Dropdown', 'RadioButtons', 'CheckboxGroup'].includes(comp.type) && !comp.name) {
-           errors.push(`Le composant "${comp.type}" dans l'écran "${screen.title}" doit avoir un nom de variable (name) défini.`);
-        }
-        
-        // Action validation for Footer/Buttons
-        if (comp.type === 'Footer' && comp.onClickAction) {
-           this.validateAction(comp.onClickAction, screen, screenIds, reachableScreens, errors, version);
-        }
-      });
-      
-      // 2. Validate screen success/error actions
-      if (screen.successAction) {
-        this.validateAction(screen.successAction, screen, screenIds, reachableScreens, errors, version);
-      }
-      if (screen.errorAction) {
-        this.validateAction(screen.errorAction, screen, screenIds, reachableScreens, errors, version);
-      }
-      
-      // 3. Terminal status check
-      if (screen.terminal) {
-        hasTerminalScreen = true;
-      }
-      
-      // A screen with a 'complete' action is effectively terminal
-      if (screen.successAction?.type === 'complete' || screen.components.some(c => c.onClickAction?.type === 'complete')) {
-         hasTerminalScreen = true;
-      }
-    });
-    
-    if (!hasTerminalScreen) {
-       errors.push("Le Flow ne contient aucun chemin menant à une action 'complete' ou un écran terminal.");
-    }
-    
-    // Check for unreachable screens (Optional strict check)
-    // For now we just warn or log, but Meta allows unreachable screens in JSON, they just won't be seen.
-    
-    return {
-      isValid: errors.length === 0,
-      errors
-    };
+/** What stops a form from being published, in plain words. */
+function validate(screens: VisualScreen[], version: FlowVersion): { isValid: boolean; errors: string[]; screenId?: string; componentId?: string } {
+  const errors: string[] = []
+  let at: { screenId?: string; componentId?: string } = {}
+  const fail = (text: string, screenId?: string, componentId?: string) => {
+    if (!errors.length) at = { screenId, componentId }
+    errors.push(text)
   }
-  
-  private static validateAction(
-    action: VisualAction, 
-    screen: VisualScreen, 
-    allScreenIds: Set<string>, 
-    reachableScreens: Set<string>, 
-    errors: string[],
-    version: FlowVersion
-  ) {
-    if (action.type === 'navigate') {
-       if (!allScreenIds.has(action.nextScreenId)) {
-         errors.push(`L'écran "${screen.title}" tente de naviguer vers un écran inexistant ("${action.nextScreenId}").`);
-       } else {
-         reachableScreens.add(action.nextScreenId);
-       }
-    } else if (action.type === 'data_exchange') {
-       // Requires endpoint config, we can't fully validate this here without DB context,
-       // but we ensure the payload is well-formed.
-       if (!action.payload) {
-          errors.push(`L'action Data Exchange dans l'écran "${screen.title}" requiert un payload.`);
-       }
+  if (!screens?.length) fail('Ajoutez au moins une question.')
+  const names = new Set<string>()
+  screens?.forEach((s, i) => {
+    const where = screens.length > 1 ? ` (page ${i + 1})` : ''
+    if (!s.components.some((c) => c.type !== 'Footer')) fail(`Ajoutez une question${where}.`, s.id)
+    const pickers = s.components.filter(isPicker)
+    if (pickers.length > 1) fail(`WhatsApp accepte une seule question avec fichiers par page${where}. Mettez « ${pickers[1].label || 'la seconde'} » sur une autre page.`, s.id, pickers[1].id)
+    for (const c of s.components) {
+      if (!isComponentSupported(c.type, version)) fail(`« ${c.label || c.type} » n’est pas pris en charge par WhatsApp${where}.`, s.id, c.id)
+      if (c.type !== 'Footer' && c.type !== 'Image' && !c.label?.trim()) fail(`Écrivez la question${where}.`, s.id, c.id)
+      if (QUESTIONS.includes(c.type)) {
+        if (!c.name || names.has(c.name)) fail(`Deux questions portent le même nom : « ${c.label} ».`, s.id, c.id)
+        names.add(c.name ?? '')
+      }
+      if (CHOICES.includes(c.type) && !(c.options?.length && c.options.every((o) => o.title.trim()))) fail(`Écrivez les choix de « ${c.label || 'cette question'} ».`, s.id, c.id)
     }
-  }
+  })
+  if ((screens ?? []).flatMap((s) => s.components).filter(isPicker).reduce((n, c) => n + filesOf(c), 0) > 10) fail('Dix fichiers au plus par formulaire.')
+  if (screens?.length && !names.size) fail('Ajoutez au moins une question.', screens[0].id)
+  return { isValid: !errors.length, errors, ...at }
 }
+
+export const FlowValidator = { validate }

@@ -42,25 +42,17 @@ export async function getCatalogs(args: {
   return data.data || []
 }
 
-/**
- * Retrieves products for a specific catalog.
- */
-export async function getProducts(args: {
-  catalogId: string
-  accessToken: string
-  limit?: number
-}): Promise<MetaProduct[]> {
-  const { catalogId, accessToken, limit = 100 } = args
-  const url = `${META_API_BASE}/${catalogId}/products?fields=id,retailer_id,name,description,price,currency,image_url,availability,url&limit=${limit}`
-  
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  })
-  
-  if (!response.ok) {
-    await throwMetaError(response, 'Failed to fetch products from Meta')
-  }
-  
-  const data = await response.json()
-  return data.data || []
+/** Every product of a catalog, page after page. */
+export async function getProducts({ catalogId, accessToken }: { catalogId: string; accessToken: string }): Promise<MetaProduct[]> {
+  const products: MetaProduct[] = []
+  let after = ''
+  do {
+    const query = new URLSearchParams({ fields: 'id,retailer_id,name,description,price,currency,image_url,availability,url', limit: '200', ...(after && { after }) })
+    const response = await fetch(`${META_API_BASE}/${catalogId}/products?${query}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+    if (!response.ok) await throwMetaError(response, 'Produits indisponibles chez Meta')
+    const { data, paging } = await response.json()
+    products.push(...(data ?? []))
+    after = paging?.next ? paging.cursors?.after : ''
+  } while (after && products.length < 10_000)
+  return products
 }

@@ -1,0 +1,31 @@
+import { supabaseAdmin } from '@/lib/supabase/admin'
+import { dispatchDueCampaigns } from '@/lib/campaigns/schedule'
+import { processDueWaits } from '@/lib/automations/runtime'
+import { sendDueScheduledMessages } from '@/lib/whatsapp/outbound'
+import { reconcilePendingPayments } from '@/lib/payments/reconcile'
+import { readWaitingEvents } from '@/lib/whatsapp/inbound/sync'
+
+/** Everything that is due: automation delays, scheduled campaigns, payments without webhook. */
+export async function runDueWork() {
+  const all = await Promise.allSettled([
+    processDueWaits(),
+    reconcilePendingPayments(),
+    sendDueScheduledMessages(),
+    dispatchDueCampaigns(),
+    readWaitingEvents(),
+  ])
+  const [workflows, payments, messages, campaigns, history] = all
+  for (const r of all) if (r.status === 'rejected') console.error('[Scheduler]', r.reason)
+  const value = (r: PromiseSettledResult<unknown>) => (r.status === 'fulfilled' ? r.value : { error: true })
+  return { workflows: value(workflows), payments: value(payments), messages: value(messages), campaigns: value(campaigns), history: value(history) }
+}
+
+/**
+ * Wakes the scheduler from normal activity (a message arrives, a dashboard is open),
+ * at most once a minute for the whole platform. An external cron stays useful for quiet hours.
+ */
+export async function tick() {
+  const { data: mine, error } = await supabaseAdmin.rpc('claim_tick', { p_name: 'main', p_every_seconds: 60 })
+  if (error || !mine) return null
+  return runDueWork()
+}

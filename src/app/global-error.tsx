@@ -11,7 +11,7 @@ export default function GlobalError({
 }) {
   return (
     <html lang="fr">
-      <body className="bg-[#171717] text-white flex min-h-screen items-center justify-center p-6 font-sans">
+      <body className="bg-[#171717] text-white flex min-h-dvh items-center justify-center p-6 font-sans">
         <div className="text-center space-y-4 max-w-md">
           <h2 className="text-xl font-semibold">Une erreur inattendue est survenue</h2>
           <p className="text-sm text-zinc-400">{error?.message || 'Erreur d\'application'}</p>

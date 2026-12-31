@@ -1,37 +1,34 @@
+import { timingSafeEqual } from 'crypto'
 import { NextResponse } from 'next/server'
-import { getSupabaseAdmin } from '@/lib/supabase/admin'
+import { rateLimit } from '@/lib/rate-limit'
+import { supabaseAdmin } from '@/lib/supabase/admin'
 
-export async function POST(req: Request) {
-  try {
-    const { phone, code } = await req.json()
-    if (!phone || !code) {
-      return NextResponse.json({ error: 'Phone and code are required' }, { status: 400 })
-    }
+const fail = (error: string, status = 400) => NextResponse.json({ error }, { status })
 
-    const supabase = getSupabaseAdmin()
-    
-    // Rechercher le code valide
-    const { data, error } = await supabase
-      .from('verification_codes')
-      .select('*')
-      .eq('phone', phone)
-      .eq('code', code)
-      .gte('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single()
+/** Checks the code received on WhatsApp. Five tries per code, then a new one is needed. */
+export async function POST(request: Request) {
+  const body = await request.json().catch(() => null)
+  const phone = String(body?.phone ?? '').replace(/\D/g, '').replace(/^00/, '')
+  const typed = String(body?.code ?? '').trim()
+  if (!phone || !/^\d{6}$/.test(typed)) return fail('Code invalide')
+  // Counted in one step: tries sent at the same time cannot slip past the limit below
+  if (!(await rateLimit(`code-try:${phone}`, 15, 600))) return fail('Trop d’essais. Réessayez dans quelques minutes.', 429)
 
-    if (error || !data) {
-      console.error('Error verifying code:', error)
-      return NextResponse.json({ error: 'Invalid or expired code' }, { status: 400 })
-    }
+  // The latest code for this phone: never searched by code, which would allow guessing
+  const { data } = await supabaseAdmin
+    .from('verification_codes')
+    .select('id, code, attempts')
+    .eq('phone', phone)
+    .gte('expires_at', new Date().toISOString())
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (!data || data.attempts >= 5) return fail('Code expiré. Demandez-en un nouveau.')
 
-    // Si on arrive ici, le code est bon. On le supprime pour éviter la réutilisation
-    await supabase.from('verification_codes').delete().eq('id', data.id)
-
-    return NextResponse.json({ success: true, message: 'Code verified successfully' })
-  } catch (err: any) {
-    console.error('verify-2fa error:', err)
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  if (data.code.length !== typed.length || !timingSafeEqual(Buffer.from(typed), Buffer.from(data.code))) {
+    await supabaseAdmin.from('verification_codes').update({ attempts: data.attempts + 1 }).eq('id', data.id)
+    return fail('Code invalide')
   }
+  await supabaseAdmin.from('verification_codes').delete().eq('phone', phone)
+  return NextResponse.json({ success: true })
 }

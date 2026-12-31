@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { ShieldCheck, Lock, Eye, Server, RefreshCw, Mail, ArrowLeft, BookOpen, ScrollText } from 'lucide-react'
+import { Mail, ArrowLeft, ScrollText } from 'lucide-react'
 
 export const metadata = {
   title: 'Conditions Générales d\'Utilisation — Whatooz',
@@ -10,7 +10,7 @@ export default function TermsOfServicePage() {
   const lastUpdated = '19 septembre 2026'
 
   return (
-    <div className="min-h-screen bg-background text-foreground antialiased selection:bg-[#fe5105]/20 selection:text-[#fe5105]">
+    <div className="min-h-dvh bg-background text-foreground antialiased selection:bg-[#fe5105]/20 selection:text-[#fe5105]">
       {/* Top Navigation */}
       <header className="sticky top-0 z-50 border-b border-border bg-background/80 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
@@ -20,7 +20,7 @@ export default function TermsOfServicePage() {
           </Link>
           <div className="flex items-center">
             <div className="w-8 h-8 rounded-lg overflow-hidden border border-border/40 shadow-xs">
-              <img src="/images/whatooz_emblem.jpg" alt="Logo" className="w-full h-full object-cover" />
+              <img src="/images/whatooz_emblem.webp" alt="Logo" className="w-full h-full object-cover" />
             </div>
           </div>
         </div>

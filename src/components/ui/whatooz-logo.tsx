@@ -6,14 +6,12 @@ import { cn } from '@/lib/utils'
 interface WhatoozLogoProps {
   className?: string
   size?: 'sm' | 'md' | 'lg' | 'xl'
-  showText?: boolean
   variant?: 'light' | 'dark' | 'auto'
 }
 
 export function WhatoozLogo({
   className,
   size = 'md',
-  showText = false,
   variant = 'auto',
 }: WhatoozLogoProps) {
   // Dimensions for the icon container
@@ -41,7 +39,7 @@ export function WhatoozLogo({
         {/* Light background version: dark mark */}
         {(isLightOnly || variant === 'auto') && (
           <img
-            src="/logo_white.png"
+            src="/logo_white.webp"
             alt="Whatooz"
             className={cn(
               'h-full w-auto max-w-none object-contain pointer-events-none transform scale-[2.5]',
@@ -52,7 +50,7 @@ export function WhatoozLogo({
         {/* Dark background version: white mark */}
         {(isDarkOnly || variant === 'auto') && (
           <img
-            src="/logo_noir.png"
+            src="/logo_noir.webp"
             alt="Whatooz"
             className={cn(
               'h-full w-auto max-w-none object-contain pointer-events-none transform scale-[2.5]',
