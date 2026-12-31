@@ -22,7 +22,7 @@ test('the code only uses tables and columns that exist', async () => {
         ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) &&
         ((n.expression.name.text === 'from' && !/storage|Array|Buffer/.test(n.expression.expression.getText()))) 
       ) check(n, n.arguments[0].text)
-      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'mine' && ts.isStringLiteral(n.arguments[0])) {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'mine' && n.arguments[0] && ts.isStringLiteral(n.arguments[0])) {
         check(n, n.arguments[0].text, ts.isStringLiteralLike(n.arguments[1]) ? n.arguments[1].text : '')
       }
       ts.forEachChild(n, visit)

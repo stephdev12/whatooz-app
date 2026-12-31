@@ -81,6 +81,20 @@ export function TokenField({
     selection.removeAllRanges()
     selection.addRange(caret.current)
   }
+  // A word cannot be edited from the inside: the caret goes to the nearest side of it
+  const step = (e: React.MouseEvent) => {
+    const word = (e.target as HTMLElement).closest<HTMLElement>('[data-token]')
+    if (!word || readOnly) return
+    const { left, width } = word.getBoundingClientRect()
+    const range = document.createRange()
+    if (e.clientX < left + width / 2) range.setStartBefore(word)
+    else range.setStartAfter(word)
+    range.collapse(true)
+    box.current!.focus()
+    getSelection()?.removeAllRanges()
+    getSelection()?.addRange(range)
+    remember()
+  }
   const insert = (path: string) => {
     const field = box.current!
     field.focus()
@@ -118,6 +132,7 @@ export function TokenField({
         onKeyUp={remember}
         onMouseDown={() => (inserted.current = false)}
         onMouseUp={remember}
+        onClick={step}
         onKeyDown={(e) => {
           inserted.current = false
           if (rows === 1 && e.key === 'Enter') e.preventDefault()
