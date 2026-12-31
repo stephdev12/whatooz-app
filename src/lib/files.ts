@@ -21,3 +21,7 @@ export type FileFamily = 'image' | 'video' | 'audio' | 'document'
 export const familyOf = (type: string): FileFamily => (/^(image|video|audio)\//.exec(type)?.[1] as FileFamily) ?? 'document'
 export const acceptFor = (...families: FileFamily[]) =>
   [...Object.keys(ACCEPTED_FILES).filter((t) => families.includes(familyOf(t))), ...(families.includes('image') ? ['image/webp', 'image/heic'] : [])].join(',')
+
+/** A public file of this organization in our own storage, and nothing else. */
+export const isOwnFile = (url: string | null | undefined, organizationId: string) =>
+  Boolean(url?.startsWith(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/media/${organizationId}/`)) && !url!.includes('..')

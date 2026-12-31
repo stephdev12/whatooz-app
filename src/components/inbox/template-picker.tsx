@@ -7,19 +7,25 @@ import { FileField } from '@/components/ui/file-field'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/ui/label'
 import { Empty, Skeleton } from '@/components/ui/page'
+import { useOrganization } from '@/hooks/use-organization'
 import { createClient } from '@/lib/supabase/client'
-import { compileTemplate } from '@/lib/templates/compiler'
-import { missingFields, templateFields, type Filling } from '@/lib/templates/fill'
+import { componentsOf } from '@/lib/templates/compiler'
+import { defaultFilling, missingFields, templateFields, valueOf, type Filling } from '@/lib/templates/fill'
 
 export interface ReadyTemplate {
   id: string
   name: string
+  title?: string
   language: string
   category: string
   components: any[]
 }
 
-export const templateTitle = (name: string) => {
+/** Name to show: as typed, or read from Meta's name. */
+export const templateTitle = (t: string | { name: string; title?: string; definition_json?: { title?: string } | null }): string => {
+  const typed = typeof t === 'string' ? '' : t.title || t.definition_json?.title
+  if (typed) return typed
+  const name = typeof t === 'string' ? t : t.name
   const words = name.replace(/_/g, ' ').trim()
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
@@ -38,10 +44,7 @@ export function useApprovedTemplates(organizationId: string, active = true) {
       .order('updated_at', { ascending: false })
       .then(({ data }) =>
         setTemplates(
-          (data ?? []).map((t: any) => {
-            const compiled = Array.isArray(t.compiled_payload) ? t.compiled_payload : t.compiled_payload?.components
-            return { id: t.id, name: t.name, language: t.language, category: t.category, components: compiled?.length ? compiled : t.definition_json?.body ? compileTemplate(t.definition_json).components : [] }
-          })
+          (data ?? []).map((t: any) => ({ id: t.id, name: t.name, title: t.definition_json?.title, language: t.language, category: t.category, components: componentsOf(t) }))
         )
       )
   }, [organizationId, active])
@@ -50,9 +53,19 @@ export function useApprovedTemplates(organizationId: string, active = true) {
 
 /** Choose a template, fill in its blanks, send. */
 export function TemplatePicker({ organizationId, contactName, sending, onSend }: { organizationId: string; contactName?: string | null; sending?: boolean; onSend: (t: ReadyTemplate, filling: Filling, preview: string) => void }) {
+  const { activeOrganization } = useOrganization()
   const templates = useApprovedTemplates(organizationId)
   const [picked, setPicked] = useState<ReadyTemplate | null>(null)
   const [filling, setFilling] = useState<Filling>({})
+
+  // The person is known: their name is written in, and can still be changed
+  const fill = (components: any[]): Filling =>
+    Object.fromEntries(
+      Object.entries(defaultFilling(components)).flatMap(([key, f]) => {
+        const said = valueOf(f, { name: contactName }, activeOrganization?.name ?? '')
+        return said ? [[key, { source: 'custom', customText: said }]] : []
+      })
+    )
 
   if (!templates) return <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-16 rounded-2xl" />)}</div>
   if (!templates.length)
@@ -70,13 +83,12 @@ export function TemplatePicker({ organizationId, contactName, sending, onSend }:
             <button
               type="button"
               onClick={() => {
-                const first = templateFields(t.components).find((f) => f.key === 'body_1')
-                setFilling(first && contactName ? { body_1: { source: 'custom', customText: contactName.split(' ')[0] } } : {})
+                setFilling(fill(t.components))
                 setPicked(t)
               }}
               className="w-full rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-muted active:bg-secondary"
             >
-              <span className="block text-[14.5px] font-medium">{templateTitle(t.name)}</span>
+              <span className="block text-[14.5px] font-medium">{templateTitle(t)}</span>
               <span className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-muted-foreground">{bodyOf(t.components)}</span>
             </button>
           </li>
@@ -96,7 +108,7 @@ export function TemplatePicker({ organizationId, contactName, sending, onSend }:
       className="animate-in-up"
     >
       <button type="button" onClick={() => setPicked(null)} className="press -ml-1 mb-3 flex items-center gap-1 text-[13.5px] text-muted-foreground hover:text-foreground">
-        <ChevronLeft className="size-4" /> {templateTitle(picked.name)}
+        <ChevronLeft className="size-4" /> {templateTitle(picked)}
       </button>
       <p className="mb-5 whitespace-pre-wrap rounded-[20px] rounded-br-[7px] bg-bubble-out px-4 py-2.5 text-[14.5px] leading-relaxed">{text}</p>
       <div className="space-y-4">

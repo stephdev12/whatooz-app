@@ -148,7 +148,7 @@ function Template({ d, p, set, setP }: FormProps) {
           }}
         >
           <option value="" disabled>Choisir</option>
-          {templates.map((t) => <option key={t.id} value={t.name}>{templateTitle(t.name)}</option>)}
+          {templates.map((t) => <option key={t.id} value={t.name}>{templateTitle(t)}</option>)}
         </Select>
       </Line>
       {picked && <p className="whitespace-pre-wrap rounded-2xl rounded-br-md bg-bubble-out px-3.5 py-2.5 text-[14px] leading-snug">{bodyOf(picked.components)}</p>}

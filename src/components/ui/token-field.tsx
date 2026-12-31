@@ -16,7 +16,7 @@ const pathOf = (raw: string) => raw.slice(2, -2).trim()
 
 /** Text where "{{ contact.first_name }}" shows, and is deleted, as one word: Prénom. */
 export function TokenField({
-  value, onChange, tokens, labelOf, placeholder, rows = 1, label, invalid, className,
+  value, onChange, tokens, labelOf, placeholder, rows = 1, label, invalid, readOnly, className, fieldClassName,
 }: {
   value: string
   onChange: (value: string) => void
@@ -27,23 +27,31 @@ export function TokenField({
   rows?: number
   label: string
   invalid?: boolean
+  readOnly?: boolean
   className?: string
+  fieldClassName?: string
 }) {
   const box = useRef<HTMLDivElement>(null)
   const written = useRef<string | null>(null)
   const caret = useRef<Range | null>(null)
   const inserted = useRef(false)
 
+  const nameOf = (path: string) => tokens.find((t) => t.path === path)?.label ?? labelOf?.(path) ?? path
   const pill = (path: string) => {
     const el = document.createElement('span')
     el.contentEditable = 'false'
     el.dataset.token = path
     el.className = 'mx-px inline-block rounded-md bg-accent px-1.5 text-[0.93em] font-medium text-accent-foreground'
-    el.textContent = tokens.find((t) => t.path === path)?.label ?? labelOf?.(path) ?? path
+    el.textContent = nameOf(path)
     return el
   }
 
   useEffect(() => {
+    // A variable renamed elsewhere
+    box.current?.querySelectorAll<HTMLElement>('[data-token]').forEach((el) => {
+      const name = nameOf(el.dataset.token!)
+      if (el.textContent !== name) el.textContent = name
+    })
     // Written by this field: the caret stays where it is
     if (!box.current || written.current === value) return
     written.current = value
@@ -100,7 +108,7 @@ export function TokenField({
         aria-label={label}
         aria-multiline={rows > 1}
         aria-invalid={invalid || undefined}
-        contentEditable="plaintext-only"
+        contentEditable={readOnly ? false : 'plaintext-only'}
         suppressContentEditableWarning
         spellCheck
         data-placeholder={placeholder}
@@ -115,9 +123,9 @@ export function TokenField({
           if (rows === 1 && e.key === 'Enter') e.preventDefault()
         }}
         style={{ minHeight: rows > 1 ? rows * 21 + 20 : undefined }}
-        className={cn(fieldClass, 'whitespace-pre-wrap break-words py-2.5 pr-11 leading-[21px] empty:before:pointer-events-none empty:before:text-muted-foreground/70 empty:before:content-[attr(data-placeholder)] pointer-coarse:text-[16px]')}
+        className={cn(fieldClass, 'whitespace-pre-wrap break-words py-2.5 pr-11 leading-[21px] empty:before:pointer-events-none empty:before:text-muted-foreground/70 empty:before:content-[attr(data-placeholder)] pointer-coarse:text-[16px]', fieldClassName)}
       />
-      {tokens.length > 0 && (
+      {tokens.length > 0 && !readOnly && (
         <Menu
           align="end"
           finalFocus={box}

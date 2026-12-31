@@ -291,7 +291,7 @@ export async function listTemplates(args: {
   accessToken: string
 }): Promise<MetaTemplate[]> {
   const { wabaId, accessToken } = args
-  const url = `${META_API_BASE}/${wabaId}/message_templates?fields=id,name,language,status,category,components,quality_score&limit=100`
+  const url = `${META_API_BASE}/${wabaId}/message_templates?fields=id,name,language,status,category,components,rejected_reason,quality_score&limit=250`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
@@ -499,6 +499,17 @@ export async function updateTemplate(args: {
 /**
  * Delete a message template by name.
  */
+/** Replaces the content of a template Meta already has. It is reviewed again. */
+export async function editTemplate(args: { accessToken: string; templateId: string; category?: string; components: Array<Record<string, unknown>> }): Promise<void> {
+  const { accessToken, templateId, category, components } = args
+  const response = await fetch(`${META_API_BASE}/${templateId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ ...(category && { category }), components }),
+  })
+  if (!response.ok) await throwMetaError(response, 'Modification refusée par Meta')
+}
+
 export async function deleteTemplate(args: {
   wabaId: string
   accessToken: string

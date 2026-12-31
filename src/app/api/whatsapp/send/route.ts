@@ -1,3 +1,4 @@
+import { isOwnFile } from '@/lib/files'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireOrgMember } from '@/lib/auth/guard'
@@ -139,7 +140,7 @@ export async function POST(request: Request) {
         break
       }
       default:
-        if (!body.mediaId && !body.mediaUrl?.startsWith(`${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/media/${organizationId}/`)) return refuse('Fichier manquant')
+        if (!body.mediaId && !isOwnFile(body.mediaUrl, organizationId)) return refuse('Fichier manquant')
         text = body.caption || (body.type === 'document' && body.filename) || `[${body.type}]`
         media = { media_url: body.mediaId ?? body.mediaUrl, media_caption: body.type === 'document' ? body.filename ?? null : body.caption ?? null }
         sent = await sendMediaMessage({

@@ -1,3 +1,4 @@
+import { applyTemplateStatus } from '@/lib/templates/service'
 import { timingSafeEqual, createHash } from 'crypto'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
@@ -56,6 +57,10 @@ export async function POST(request: NextRequest) {
   const reactions: (() => Promise<void>)[] = []
 
   for (const change of (body.entry ?? []).flatMap((e: any) => e.changes ?? [])) {
+    if (change.field === 'message_template_status_update') {
+      await applyTemplateStatus(change.value)
+      continue
+    }
     if (change.field !== 'messages' && change.field !== 'smb_message_echoes') continue
     const value = change.value ?? {}
     const phoneNumberId = value.metadata?.phone_number_id

@@ -421,10 +421,10 @@ export const TOOLS: McpTool[] = [
     run: async (a, c) => {
       const saved = await saveTemplateDraft(c.organizationId, {
         name: slug(a.nom),
+        title: a.nom,
         type: 'STANDARD',
         category: a.categorie,
         language: a.langue,
-        status: 'DRAFT',
         header: a.titre ? { type: 'TEXT', text: a.titre } : { type: 'NONE' },
         body: {
           text: a.texte,

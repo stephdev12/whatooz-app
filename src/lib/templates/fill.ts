@@ -8,6 +8,8 @@ export interface TemplateField {
   kind: FieldKind
   label: string
   example?: string
+  /** Known by the app: filled in by itself */
+  source?: FillSource
 }
 export type FillSource = 'custom' | 'contact_name' | 'contact_first_name' | 'contact_phone' | 'organization_name'
 export type Filling = Record<string, { source?: FillSource | string; customText?: string; fallback?: string } | undefined>
@@ -22,7 +24,7 @@ const VARIABLE = /\{\{\s*([\w-]+)\s*\}\}/g
 const upper = (v: unknown) => String(v ?? '').toUpperCase()
 const variablesOf = (text?: string) => [...(text ?? '').matchAll(VARIABLE)].map((m) => m[1])
 const isUrl = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//.test(v)
-const exampleMedia = (c: Component) => [c.example?.header_handle?.[0], c.example?.header_url?.[0]].find(isUrl)
+const exampleMedia = (c: Component) => [c.example?.header_url?.[0], c.example?.header_handle?.[0]].find(isUrl)
 const isDynamicUrl = (b: Component) => upper(b.type) === 'URL' && (variablesOf(b.url).length > 0 || b.url_type === 'DYNAMIC')
 
 // Older campaigns used several spellings for the same field: all of them are still read
@@ -32,20 +34,26 @@ const MEDIA_LABEL: Record<string, string> = { image: 'Image', video: 'Vidéo', d
 
 export function templateFields(components: Component[] | null | undefined): TemplateField[] {
   const fields: TemplateField[] = []
-  const texts = (text: string | undefined, prefix: string, examples: string[] = [], where = '') =>
-    variablesOf(text).forEach((name, i) =>
-      fields.push({ key: `${prefix}${i + 1}`, kind: 'text', label: /^\d+$/.test(name) ? `Variable ${name}${where}` : name.replace(/_/g, ' '), example: examples[i] })
+  const texts = (c: Component, prefix: string, examples: string[] = [], where = '') =>
+    variablesOf(c.text).forEach((name, i) =>
+      fields.push({
+        key: `${prefix}${i + 1}`,
+        kind: 'text',
+        label: c.labels?.[i] || (/^\d+$/.test(name) ? `Information ${name}${where}` : name.replace(/_/g, ' ')),
+        example: examples[i],
+        source: c.sources?.[i] && c.sources[i] !== 'custom' ? c.sources[i] : undefined,
+      })
     )
 
   for (const c of components ?? []) {
     const type = upper(c.type)
     if (type === 'HEADER') {
       const format = (c.format || 'TEXT').toLowerCase()
-      if (format === 'text') texts(c.text, 'header_', c.example?.header_text, ' du titre')
+      if (format === 'text') texts(c, 'header_', c.example?.header_text, ' du titre')
       else if (format === 'location') fields.push({ key: 'header_location_name', kind: 'location', label: 'Nom du lieu' })
       else if (MEDIA_LABEL[format]) fields.push({ key: 'header_media_url', kind: format as FieldKind, label: MEDIA_LABEL[format], example: exampleMedia(c) })
     } else if (type === 'BODY') {
-      texts(c.text, 'body_', c.example?.body_text?.[0] ?? c.example?.body_text_named_params?.map((p: any) => p.example))
+      texts(c, 'body_', c.example?.body_text?.[0] ?? c.example?.body_text_named_params?.map((p: any) => p.example))
     } else if (type === 'BUTTONS') {
       ;(c.buttons ?? []).forEach((b: Component, i: number) => {
         if (isDynamicUrl(b)) fields.push({ key: `button_${i}_url`, kind: 'link', label: `Fin du lien « ${b.text} »`, example: b.example?.flat?.()[0] })
@@ -59,7 +67,7 @@ export function templateFields(components: Component[] | null | undefined): Temp
           if (t === 'HEADER' && MEDIA_LABEL[(part.format || 'IMAGE').toLowerCase()]) {
             const kind = (part.format || 'IMAGE').toLowerCase()
             fields.push({ key: `card_${n}_media_url`, kind, label: `${MEDIA_LABEL[kind]}, ${where}`, example: exampleMedia(part) })
-          } else if (t === 'BODY') texts(part.text, `card_${n}_body_`, part.example?.body_text?.[0], `, ${where}`)
+          } else if (t === 'BODY') texts(part, `card_${n}_body_`, part.example?.body_text?.[0], `, ${where}`)
           else if (t === 'BUTTONS')
             (part.buttons ?? []).forEach((b: Component, i: number) => {
               if (isDynamicUrl(b)) fields.push({ key: `card_${n}_button_${i}_url`, kind: 'link', label: `Lien, ${where}`, example: b.example?.flat?.()[0] })
@@ -69,6 +77,17 @@ export function templateFields(components: Component[] | null | undefined): Temp
     }
   }
   return fields
+}
+
+/** What can be filled in without asking: a greeting is followed by the first name. */
+export function defaultFilling(components: Component[] | null | undefined): Filling {
+  const filling: Filling = {}
+  const body = components?.find((c) => upper(c.type) === 'BODY')?.text as string | undefined
+  for (const f of templateFields(components)) {
+    if (f.source) filling[f.key] = { source: f.source }
+    else if (f.key === 'body_1' && /^\W*(bonjour|bonsoir|salut|hello|hi|coucou|cher|chère)[\s,]*\{\{/i.test(body ?? '')) filling[f.key] = { source: 'contact_first_name' }
+  }
+  return filling
 }
 
 const isFilled = (f: Filling[string]) => Boolean(f && ((f.source && f.source !== 'custom') || f.customText?.trim() || f.fallback?.trim()))
@@ -82,7 +101,7 @@ export const missingFields = (components: Component[] | null | undefined, fillin
     return f.kind === 'location' || (media && isUrl(f.example)) ? false : media ? !isFilled(value) && !lookup(filling, 'header_image_url', 'header_image', 'header') : !isFilled(value)
   })
 
-function valueOf(f: Filling[string], person: Person, organization: string, otherwise = ''): string {
+export function valueOf(f: Filling[string], person: Person, organization: string, otherwise = ''): string {
   const name = person.name?.trim()
   const direct: Record<string, string | undefined> = {
     contact_first_name: name?.split(/\s+/)[0],

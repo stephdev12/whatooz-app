@@ -1,30 +1,21 @@
-import { NextResponse } from 'next/server'
-import { supabaseAdmin } from '@/lib/supabase/admin'
+import { after, NextResponse } from 'next/server'
 import { requireOrgMember } from '@/lib/auth/guard'
 import { executeCampaign } from '@/lib/campaigns/send'
+import { supabaseAdmin } from '@/lib/supabase/admin'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
+/** Sends it now. The sending goes on after the answer: the page follows the progress. */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  if (!id) return NextResponse.json({ error: 'Campaign ID is required' }, { status: 400 })
-
-  // The campaign's organization decides who may dispatch it (MANAGER+)
-  const { data: campaign } = await supabaseAdmin
-    .from('broadcast_campaigns')
-    .select('organization_id')
-    .eq('id', id)
-    .maybeSingle()
-  if (!campaign) return NextResponse.json({ error: 'Campagne introuvable' }, { status: 404 })
-
-  const guard = await requireOrgMember(request, { orgId: campaign.organization_id, minRole: 'MANAGER' })
-  if (!guard.ok) return guard.response
-
-  try {
-    return NextResponse.json(await executeCampaign(id))
-  } catch (err: any) {
-    console.error(`[Manual Campaign Dispatch Error for ${id}]:`, err)
-    return NextResponse.json({ error: err.message }, { status: 500 })
-  }
+  const { data: campaign } = /^[0-9a-f-]{36}$/i.test(id)
+    ? await supabaseAdmin.from('broadcast_campaigns').select('organization_id, status').eq('id', id).maybeSingle()
+    : { data: null }
+  if (!campaign) return NextResponse.json({ error: 'Diffusion introuvable' }, { status: 404 })
+  const g = await requireOrgMember(request, { orgId: campaign.organization_id, minRole: 'MANAGER' })
+  if (!g.ok) return g.response
+  if (campaign.status === 'sending') return NextResponse.json({ error: 'Cette diffusion est déjà en cours d’envoi.' }, { status: 409 })
+  after(() => executeCampaign(id).catch((e) => console.error('[Campaign]', e)))
+  return NextResponse.json({ status: 'sending' })
 }

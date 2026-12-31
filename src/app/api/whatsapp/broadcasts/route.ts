@@ -22,11 +22,9 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null)
-  if (!body?.organizationId || !body.name?.trim() || !body.message_payload) {
-    return NextResponse.json({ error: 'Champs obligatoires manquants.' }, { status: 400 })
-  }
-  const g = await requireOrgMember(request, { orgId: body.organizationId, minRole: 'MANAGER' })
+  const g = await requireOrgMember(request, { orgId: body?.organizationId, minRole: 'MANAGER' })
   if (!g.ok) return g.response
+  if (!body?.name?.trim() || !body.message_payload) return NextResponse.json({ error: 'Champs obligatoires manquants.' }, { status: 400 })
 
   const created = await createCampaign({
     organizationId: g.ctx.orgId,

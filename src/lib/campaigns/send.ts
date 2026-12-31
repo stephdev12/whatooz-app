@@ -4,7 +4,7 @@ import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { sendTemplateMessage, listTemplates } from '@/lib/whatsapp/meta-api'
 import { buildTemplateComponents, renderTemplate } from '@/lib/templates/fill'
-import { compileTemplate } from '@/lib/templates/compiler'
+import { componentsOf } from '@/lib/templates/compiler'
 
 export interface DispatchResult {
   campaignId: string
@@ -80,17 +80,10 @@ export async function resolveTemplate(organizationId: string, payload: any, waba
   let language = payload.templateLanguage || payload.languageCode
   let components: any[] = Array.isArray(payload.templateComponents) ? payload.templateComponents : []
   if (!language || !components.length) {
-    const { data: row } = await supabaseAdmin
-      .from('whatsapp_templates')
-      .select('language, compiled_payload, definition_json')
-      .eq('organization_id', organizationId)
-      .eq('name', name)
-      .limit(1)
-      .maybeSingle()
-    const compiled = row?.compiled_payload as any
+    const { data } = await supabaseAdmin.from('whatsapp_templates').select('language, compiled_payload, definition_json').eq('organization_id', organizationId).eq('name', name)
+    const row = data?.find((t) => t.language === language) ?? data?.[0]
     language ||= row?.language
-    if (!components.length) components = Array.isArray(compiled) ? compiled : compiled?.components ?? []
-    if (!components.length && row?.definition_json?.body) components = compileTemplate(row.definition_json).components
+    if (!components.length && row) components = componentsOf(row)
   }
   if (!components.length && wabaId) {
     const found: any = (await listTemplates({ wabaId, accessToken }).catch(() => [])).find((t: any) => t.name === name)
