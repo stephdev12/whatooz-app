@@ -7,6 +7,15 @@ import { contentOf } from './parse'
 const CHUNK = 400
 const slices = <T,>(all: T[]) => Array.from({ length: Math.ceil(all.length / CHUNK) }, (_, i) => all.slice(i * CHUNK, (i + 1) * CHUNK))
 const STATUS: Record<string, string> = { PENDING: 'sent', SENT: 'sent', DELIVERED: 'delivered', READ: 'read', PLAYED: 'read', ERROR: 'failed' }
+/** Work done in one go: the server is cut after a minute, and what is left waits for the next go */
+const BUDGET_MS = 20_000
+const AT_ONCE = 8
+/** Several at a time until time runs out: what is left comes back. */
+async function forEach<T>(all: T[], until: number, work: (item: T) => Promise<unknown>) {
+  let i = 0
+  for (; i < all.length && Date.now() < until; i += AT_ONCE) await Promise.all(all.slice(i, i + AT_ONCE).map(work))
+  return all.slice(i)
+}
 /** Nothing to show for these in a conversation */
 const SKIPPED = ['reaction', 'edit', 'revoke', 'system']
 
@@ -81,86 +90,91 @@ async function importThread(organizationId: string, phoneNumberId: string, threa
   }
 }
 
-/** Past messages of a number that also lives in the WhatsApp Business app. */
-async function importHistory(organizationId: string, phoneNumberId: string, value: any) {
+/** Past messages of a number that also lives in the WhatsApp Business app. Returns what is left to import. */
+async function importHistory(organizationId: string, phoneNumberId: string, value: any, until: number, isRetry: boolean) {
   const progress = (state: string, percent?: number) =>
     supabaseAdmin.from('whatsapp_config').update({ history_state: state, ...(percent !== undefined && { history_progress: percent }) }).eq('phone_number_id', phoneNumberId)
 
-  for (const part of value.history ?? []) {
+  const parts = value.history ?? []
+  for (const [i, part] of parts.entries()) {
     // The merchant kept their past messages to themselves
     if (part.errors?.length) {
       await progress('declined')
       continue
     }
-    for (const thread of part.threads ?? []) await importThread(organizationId, phoneNumberId, thread)
+    const threads = await forEach(part.threads ?? [], until, (thread) => importThread(organizationId, phoneNumberId, thread))
+    if (threads.length) return { ...value, history: [{ ...part, threads }, ...parts.slice(i + 1)] }
     const percent = Number(part.metadata?.progress ?? 0)
     await progress(percent >= 100 ? 'done' : 'syncing', percent)
   }
   // Files of the last two weeks come afterwards, one by one
   for (const m of [...(value.messages ?? []), ...(value.message_echoes ?? [])]) {
     const { text, mediaId } = contentOf(m)
-    const { error } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from('messages')
       .update({ message_type: m.type, content_text: text, media_url: mediaId, media_caption: m.document?.filename ?? null })
       .eq('organization_id', organizationId)
       .eq('wamid', m.id)
+      .select('id')
     if (error) throw error
+    if (!data.length && !isRetry) throw new Error('This file came before its message')
   }
 }
 
-/** Address book of the WhatsApp Business app, then each change made in it. */
-async function importContacts(organizationId: string, value: any) {
-  for (const { contact, action } of value.state_sync ?? []) {
+/** Address book of the WhatsApp Business app, then each change made in it. Returns what is left to import. */
+async function importContacts(organizationId: string, value: any, until: number) {
+  // The last word on each person
+  const people = new Map<string, any>()
+  for (const change of value.state_sync ?? []) {
+    const { contact, action } = change
     // Removed from the phone: kept here, with its orders and conversations
     if (action !== 'add' || !contact) continue
     const phone = addressOf(contact.phone_number) || contact.user_id
+    if (phone && (isUserId(phone) || phone.length >= 8)) people.set(phone, change)
+  }
+  const state_sync = await forEach([...people.values()], until, async ({ contact }) => {
+    const phone = addressOf(contact.phone_number) || contact.user_id
     const name = String(contact.full_name || contact.first_name || '').trim().slice(0, 120)
-    if (!phone || (!isUserId(phone) && phone.length < 8)) continue
     const customer = await customerOf(organizationId, { phone, userId: contact.user_id, name: name || (contact.username ? `@${contact.username}` : null) })
     if (name) {
       if (customer.name !== name) await supabaseAdmin.from('contacts').update({ name }).eq('id', customer.id)
-      await supabaseAdmin.from('conversations').update({ contact_name: name }).eq('organization_id', organizationId).eq('contact_phone', customer.phone)
+      if (!customer.isNew) await supabaseAdmin.from('conversations').update({ contact_name: name }).eq('organization_id', organizationId).eq('contact_phone', customer.phone)
     }
-  }
+  })
+  if (state_sync.length) return { ...value, state_sync }
 }
 
 /** Keeps a large event first: one can hold thousands of messages, and Meta wants its answer in seconds. */
 export async function keepEvent(organizationId: string, field: string, value: any) {
-  const { data, error } = await supabaseAdmin.from('meta_webhook_events').insert({ organization_id: organizationId, event_type: field, payload: value, status: 'received' }).select('id').single()
+  const { error } = await supabaseAdmin.from('meta_webhook_events').insert({ organization_id: organizationId, event_type: field, payload: value, status: 'received' })
   if (error) throw error
-  return data.id as string
 }
 
-const claimEvent = async (id: string) =>
-  (await supabaseAdmin.from('meta_webhook_events').update({ status: 'processing' }).eq('id', id).eq('status', 'received').select('organization_id, event_type, payload').maybeSingle()).data
-
-export async function readEvent(id: string) {
-  const event = await claimEvent(id)
-  if (!event) return
-  try {
-    const phoneNumberId = event.payload.metadata?.phone_number_id
-    if (event.event_type === 'history') await importHistory(event.organization_id, phoneNumberId, event.payload)
-    else await importContacts(event.organization_id, event.payload)
-    // The messages are in their conversations: no second copy
-    await supabaseAdmin.from('meta_webhook_events').delete().eq('id', id)
-  } catch (e: any) {
-    console.error('[Webhook] history not imported', e)
-    await supabaseAdmin.from('meta_webhook_events').update({ status: 'failed', error_message: String(e?.message ?? e).slice(0, 300) }).eq('id', id)
+/** Reads what was kept, oldest first and one at a time for each workspace: files follow the messages they belong to. */
+export async function readEvents(organizationId?: string) {
+  const until = Date.now() + BUDGET_MS
+  let read = 0
+  while (Date.now() < until) {
+    const { data, error } = await supabaseAdmin.rpc('claim_sync_event', { p_org: organizationId ?? null })
+    if (error) throw error
+    const event = data?.[0]
+    if (!event) break
+    const save = (change: Record<string, unknown>) => supabaseAdmin.from('meta_webhook_events').update(change).eq('id', event.id)
+    try {
+      const left = event.event_type === 'history'
+        ? await importHistory(event.organization_id, event.payload.metadata?.phone_number_id, event.payload, until, Boolean(event.error_message))
+        : await importContacts(event.organization_id, event.payload, until)
+      if (left) await save({ status: 'received', payload: left })
+      // The messages are in their conversations: no second copy
+      else await supabaseAdmin.from('meta_webhook_events').delete().eq('id', event.id)
+      read++
+    } catch (e: any) {
+      console.error('[Webhook] history not imported', e)
+      // A second chance after the others, then it stays aside
+      await save({ status: event.error_message ? 'failed' : 'received', received_at: new Date().toISOString(), error_message: String(e?.message ?? e).slice(0, 300) })
+    }
   }
-}
-
-/** Events left behind by a restart, oldest first. */
-export async function readWaitingEvents() {
-  const { data } = await supabaseAdmin
-    .from('meta_webhook_events')
-    .select('id')
-    .eq('status', 'received')
-    .in('event_type', ['history', 'smb_app_state_sync'])
-    .lt('received_at', new Date(Date.now() - 2 * 60_000).toISOString())
-    .order('received_at')
-    .limit(10)
-  for (const { id } of data ?? []) await readEvent(id)
-  return data?.length ?? 0
+  return read
 }
 
 /** They stopped or resumed promotional messages from WhatsApp's own menu. */

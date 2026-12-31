@@ -212,3 +212,21 @@ test('devices stay on the server, a report is read by those it was written for',
   assert.match(String((await as(AGENT, `insert into reports(organization_id,user_id,source,title,body) values('${org}','${AGENT}','x','x','x')`))?.message), /permission denied/)
   assert.equal(await as(OWNER, 'delete from reports'), 2)
 })
+
+test('past messages: one event at a time for a workspace, oldest first, and a cut one is taken again', async () => {
+  const other = (await as(STRANGER, `select create_organization('Autre','autre') id`))[0].id
+  const add = (o, type, minutes, status = 'received') =>
+    row(`insert into meta_webhook_events(organization_id,event_type,payload,status,received_at) values('${o}','${type}','{}','${status}',now()-interval '${minutes} minutes') returning id`).then((r) => r.id)
+  const next = async (o) => (await row(`select id from claim_sync_event(${o ? `'${o}'` : ''})`))?.id
+  const [second, first, elsewhere] = [await add(org, 'history', 4), await add(org, 'smb_app_state_sync', 5), await add(other, 'history', 1)]
+  await add(org, 'order', 9, 'processed')
+
+  assert.equal(await next(org), first, 'oldest first')
+  assert.equal(await next(org), undefined, 'the next one waits its turn')
+  assert.equal(await next(), elsewhere, 'other workspaces do not wait')
+  await db.exec(`update meta_webhook_events set processed_at=now()-interval '2 minutes' where id='${first}'`)
+  assert.equal(await next(org), first, 'cut by the server: taken again')
+  await db.exec(`delete from meta_webhook_events where id='${first}'`)
+  assert.equal(await next(org), second)
+  assert.match(String((await as(OWNER, 'select * from claim_sync_event()'))?.message), /permission denied/)
+})
