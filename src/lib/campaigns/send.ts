@@ -178,6 +178,8 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
   }
   const recipients = everyone.filter((c) => !done.has(c.phone))
 
+  await finish(campaignId, { stats: { total: everyone.length, sent: 0, failed: 0 } })
+
   const accessToken = decrypt(config.access_token_encrypted)
   const template = await resolveTemplate(organizationId, payload, config.waba_id, accessToken)
   const { data: org } = await supabaseAdmin.from('organizations').select('name').eq('id', organizationId).maybeSingle()
@@ -244,18 +246,18 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
       // Hand over: an old heartbeat lets the scheduler resume right away
       await supabaseAdmin
         .from('broadcast_campaigns')
-        .update({ stats: { sent, failed }, updated_at: new Date(Date.now() - 4 * 60_000).toISOString() })
+        .update({ stats: { total: everyone.length, sent, failed }, updated_at: new Date(Date.now() - 4 * 60_000).toISOString() })
         .eq('id', campaignId)
       return result('sending', sent, failed)
     }
     await Promise.all(recipients.slice(i, i + PARALLEL).map((c) => deliver(c).catch((e) => console.error('[Campaign] not recorded', e))))
-    if (i % (PARALLEL * 5) === 0) await finish(campaignId, { stats: { sent, failed } }) // heartbeat
+    if (i % (PARALLEL * 5) === 0) await finish(campaignId, { stats: { total: everyone.length, sent, failed } }) // heartbeat
   }
 
   const allFailed = sent === 0 && failed > 0
   await finish(campaignId, {
     status: recurring ? 'scheduled' : allFailed ? 'failed' : 'completed',
-    stats: { sent, failed },
+    stats: { total: everyone.length, sent, failed },
     error_message: failed ? lastError : null,
   })
   return result(allFailed ? 'failed' : 'completed', sent, failed, lastError || undefined)

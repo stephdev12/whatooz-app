@@ -34,11 +34,12 @@ export async function POST(request: Request) {
     targetContacts: body.target_contacts,
     payload: body.message_payload,
     scheduledAt: body.scheduled_at,
+    draft: body.draft === true,
   })
   if (!created.ok) return NextResponse.json({ error: created.error }, { status: created.status })
 
   // Sending continues after the answer: the page follows the progress live
-  if (!created.scheduled) {
+  if (!created.scheduled && body.draft !== true) {
     after(() => executeCampaign(created.campaign.id).catch((e) => console.error('[Campaign]', e)))
     return NextResponse.json({ ...created.campaign, status: 'sending' })
   }

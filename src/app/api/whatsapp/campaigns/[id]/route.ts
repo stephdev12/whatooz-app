@@ -50,9 +50,10 @@ export async function PATCH(request: Request, { params }: Props) {
     targetContacts: body.target_contacts,
     payload: body.message_payload,
     scheduledAt: body.scheduled_at,
+    draft: body.draft === true,
   })
   if (!updated.ok) return NextResponse.json({ error: updated.error }, { status: updated.status })
-  if (!updated.scheduled && body.send) {
+  if (!updated.scheduled && body.draft !== true) {
     after(() => executeCampaign(r.campaign.id).catch((e) => console.error('[Campaign]', e)))
     return NextResponse.json({ ...updated.campaign, status: 'sending' })
   }

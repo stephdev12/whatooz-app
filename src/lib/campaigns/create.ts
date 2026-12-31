@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkQuota } from '@/lib/quota'
-import { DAYS, DEFAULT_TIMEZONE, isValidTimezone } from './schedule'
+import { DAYS, DEFAULT_TIMEZONE, isValidTimezone, nextOccurrence } from './schedule'
 
 export interface NewCampaign {
   organizationId: string
@@ -11,6 +11,8 @@ export interface NewCampaign {
   payload: Record<string, any>
   scheduledAt?: string | null
   createdBy?: 'app' | 'mcp'
+  /** Kept aside: nothing leaves until someone sends it */
+  draft?: boolean
 }
 
 type Refusal = { ok: false; status: number; error: string }
@@ -35,7 +37,7 @@ async function prepare(input: Omit<NewCampaign, 'createdBy'>, isNew: boolean): P
   if (scheduledAt && Number.isNaN(scheduledAt.getTime())) return refuse('Date d’envoi invalide.')
 
   const scheduled = recurring || Boolean(scheduledAt)
-  if (scheduled) {
+  if (scheduled && !input.draft) {
     const quota = await checkQuota(organizationId, 'scheduled_campaigns')
     if (!quota.allowed) return refuse(quota.error!, 403)
   }
@@ -56,7 +58,7 @@ async function prepare(input: Omit<NewCampaign, 'createdBy'>, isNew: boolean): P
       message_payload: payload,
       scheduled_at: scheduledAt?.toISOString() ?? null,
       recurrence: recurring ? 'recurring' : 'once',
-      status: scheduled ? 'scheduled' : 'draft',
+      status: scheduled && !input.draft ? 'scheduled' : 'draft',
     },
   }
 }
@@ -91,13 +93,14 @@ export async function updateCampaign(id: string, input: NewCampaign) {
   return { ok: true as const, campaign: data, scheduled: ready.scheduled }
 }
 
-/** Adds the live delivery figures (sent, delivered, read, failed) to campaigns. */
-export async function withLiveStats<T extends { id: string; stats?: any }>(campaigns: T[]) {
-  if (!campaigns.length) return campaigns
+/** Adds the live delivery figures (sent, delivered, read, failed) and the next departure. */
+export async function withLiveStats<T extends { id: string; stats?: any; status?: string; scheduled_at?: string | null; message_payload?: any }>(campaigns: T[]) {
   const { data } = await supabaseAdmin.rpc('campaign_stats', { p_ids: campaigns.map((c) => c.id) })
   const live = new Map((data ?? []).map((s: any) => [s.campaign_id, s]))
   return campaigns.map((c) => {
     const s: any = live.get(c.id)
-    return s ? { ...c, stats: { sent: Number(s.sent), delivered: Number(s.delivered), read: Number(s.read), failed: Number(s.failed) } } : c
+    const scheduling = c.message_payload?.scheduling
+    const next_at = c.status !== 'scheduled' ? null : scheduling?.mode === 'recurring' ? (nextOccurrence(scheduling)?.toISOString() ?? null) : (c.scheduled_at ?? null)
+    return { ...c, next_at, ...(s && { stats: { total: c.stats?.total, sent: Number(s.sent), delivered: Number(s.delivered), read: Number(s.read), failed: Number(s.failed) } }) }
   })
 }
