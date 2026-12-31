@@ -313,9 +313,6 @@ export async function executeActionNode(
 
     case 'send_flow': {
       const flowId = payload.flow_id || payload.flowId || data.flowId
-      const flowCta = interpolateVariables(payload.flow_cta || payload.flowCta || data.buttonText || 'Ouvrir', context)
-      const bodyText = interpolateVariables(payload.body_text || payload.bodyText || data.ctaMessage || 'Veuillez remplir ce formulaire', context)
-
       if (!flowId) {
         throw new Error('Choisissez un formulaire')
       }
@@ -329,8 +326,12 @@ export async function executeActionNode(
         .eq(isUuid ? 'id' : 'meta_flow_id', flowId)
         .maybeSingle()
       const metaFlowId = flowRow?.meta_flow_id || (isUuid ? null : flowId)
+      // The step's own words, else those written with the form
+      const written = flowRow?.flow_json?._ui_meta ?? {}
+      const flowCta = interpolateVariables(payload.flow_cta || payload.flowCta || data.buttonText || written.flow_cta || 'Ouvrir', context)
+      const bodyText = interpolateVariables(payload.body_text || payload.bodyText || data.ctaMessage || written.body_text || 'Merci de remplir ce formulaire', context)
       if (!metaFlowId) {
-        throw new Error('Ce Flow n’est pas encore publié sur WhatsApp : publiez-le depuis le Flow Builder')
+        throw new Error('Publiez d’abord ce formulaire')
       }
 
       const firstScreen = flowRow?.flow_json?.screens?.[0]?.id || 'SCREEN_1'

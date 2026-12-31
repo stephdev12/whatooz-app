@@ -1,222 +1,126 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import { MoreHorizontal, Plus } from 'lucide-react'
+import { FormStarts, NewForm } from '@/components/forms/create'
+import { SECTIONS } from '@/components/shell/nav'
+import { Button } from '@/components/ui/button'
+import { Confirm } from '@/components/ui/dialog'
+import { Icon } from '@/components/ui/icon'
+import { Menu, MenuItem, MenuSeparator } from '@/components/ui/menu'
+import { Chip, Empty, List, Page, SkeletonList } from '@/components/ui/page'
+import { SearchField } from '@/components/ui/search-field'
 import { useOrganization } from '@/hooks/use-organization'
-import {
-  Layers,
-  Plus,
-  Loader2,
-  Trash2,
-  AlertCircle,
-  Edit3,
-} from 'lucide-react'
-import { cn } from '@/lib/utils'
-import { createClient } from '@/lib/supabase/client'
+import { usePermissions } from '@/hooks/use-permissions'
+import { api } from '@/lib/api'
+import { plural } from '@/lib/format'
+import { notify } from '@/lib/notify'
+import { formFields } from '@/lib/whatsapp/flows/fields'
 
-interface Flow {
+interface Item {
   id: string
   name: string
   status: string
-  meta_flow_id: string | null
-  created_at: string
+  categories: string[]
+  flow_json: any
+  responses_count: number
 }
+export const statusChip = (f: { status: string; flow_json: any }) =>
+  f.status === 'PUBLISHED' ? (f.flow_json?._ui_meta?.pending ? <Chip tone="amber">À publier</Chip> : <Chip tone="green">En ligne</Chip>) : f.status === 'DRAFT' ? <Chip>Brouillon</Chip> : <Chip tone="red">Bloqué par Meta</Chip>
 
-export default function FlowsPage() {
+export default function FormsPage() {
   const router = useRouter()
   const { activeOrganization } = useOrganization()
-  const [flows, setFlows] = useState<Flow[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const { isManager } = usePermissions()
+  const organizationId = activeOrganization?.id
+  const [items, setItems] = useState<Item[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [deleting, setDeleting] = useState<Item | null>(null)
+  const [query, setQuery] = useState('')
 
-  const [isSyncing, setIsSyncing] = useState(false)
+  const load = useCallback(() => {
+    if (!organizationId) return
+    setFailed(false)
+    api('/api/whatsapp/flows', organizationId).then((d) => setItems(d.flows), () => setFailed(true))
+  }, [organizationId])
+  useEffect(load, [load])
 
-  useEffect(() => {
-    if (!activeOrganization) return
-    loadFlows()
-  }, [activeOrganization])
-
-  const loadFlows = async (isSync = false) => {
-    if (isSync) setIsSyncing(true)
-    else setIsLoading(true)
-    setError(null)
+  const copy = async (item: Item) => {
+    const { _ui_meta: meta, ...flowJson } = item.flow_json ?? {}
     try {
-      const res = await fetch('/api/whatsapp/flows', {
-        headers: { 'x-organization-id': activeOrganization!.id }
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Erreur lors du chargement des flux.')
-      setFlows(data.flows || [])
-    } catch (err: any) {
-      console.error(err)
-      setError(err.message || 'Erreur lors du chargement des flux.')
-    } finally {
-      setIsLoading(false)
-      setIsSyncing(false)
+      const { flow } = await api('/api/whatsapp/flows', organizationId, { body: { name: `${item.name} (copie)`, categories: item.categories, bodyText: meta?.body_text, flowCta: meta?.flow_cta, flowJson, draft: true } })
+      router.push(`/dashboard/flows/${flow.id}`)
+    } catch (e: any) {
+      notify.failed(e.message)
     }
   }
-
-  const createFlow = async () => {
-    if (!activeOrganization) return
+  const remove = async () => {
+    const item = deleting!
+    setDeleting(null)
+    setItems((all) => all?.filter((x) => x.id !== item.id) ?? null)
     try {
-      const supabase = createClient()
-
-      const newFlow = {
-        organization_id: activeOrganization.id,
-        name: 'Nouveau Flux ' + new Date().toLocaleTimeString(),
-        status: 'DRAFT',
-        flow_json: { version: '6.0', screens: [] },
-      }
-
-      const { data, error: insertError } = await supabase
-        .from('whatsapp_flows')
-        .insert([newFlow])
-        .select()
-        .single()
-
-      if (insertError) throw insertError
-      
-      router.push(`/dashboard/flows/${data.id}`)
-    } catch (err: any) {
-      console.error(err)
-      alert("Impossible de créer le flux.")
+      await api('/api/whatsapp/flows', organizationId, { method: 'DELETE', body: { flowId: item.id } })
+    } catch (e: any) {
+      notify.failed(e.message)
+      load()
     }
   }
-
-  const deleteFlow = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (!confirm('Voulez-vous vraiment supprimer ce flux ?')) return
-
-    try {
-      const supabase = createClient()
-
-      const { error: delError } = await supabase
-        .from('whatsapp_flows')
-        .delete()
-        .eq('id', id)
-
-      if (delError) throw delError
-      setFlows(flows.filter((f) => f.id !== id))
-    } catch (err: any) {
-      console.error(err)
-      alert("Erreur lors de la suppression.")
-    }
-  }
+  const shown = items?.filter((x) => x.name.toLowerCase().includes(query.trim().toLowerCase()))
 
   return (
-    <div className="flex flex-col w-full max-w-6xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground font-heading flex items-center gap-2">
-            <Layers className="w-6 h-6 text-emerald-500" />
-            <span>Flux WhatsApp</span>
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Créez des formulaires et des expériences interactives natives dans WhatsApp.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => loadFlows(true)}
-            disabled={isSyncing || isLoading}
-            className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-50"
-          >
-            <Loader2 className={cn('h-3 w-3', isSyncing ? 'animate-spin' : 'hidden')} />
-            Sync
-          </button>
-          <button
-            onClick={createFlow}
-            className="inline-flex items-center justify-center rounded-full text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 disabled:pointer-events-none disabled:opacity-50 bg-[#fe5105] text-white shadow hover:bg-[#e04602] h-9 px-4 py-2"
-          >
-            <Plus className="w-4 h-4 mr-2" />
-            Nouveau Flux
-          </button>
-        </div>
-      </div>
-
-      {error && (
-        <div className="mb-6 bg-destructive/10 border border-destructive/20 rounded-lg p-4 flex items-center text-destructive">
-          <AlertCircle className="w-5 h-5 mr-3 flex-shrink-0" />
-          <p className="text-sm">{error}</p>
-        </div>
-      )}
-
-      {isLoading && !isSyncing ? (
-        <div className="flex-1 flex items-center justify-center">
-          <Loader2 className="w-8 h-8 text-[#fe5105] animate-spin" />
-        </div>
-      ) : flows.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center text-center p-8 bg-card rounded-2xl border border-dashed border-border">
-          <div className="w-16 h-16 bg-secondary rounded-full flex items-center justify-center mb-4">
-            <Layers className="w-8 h-8 text-muted-foreground" />
-          </div>
-          <h3 className="text-lg font-medium text-foreground mb-2">Aucun flux</h3>
-          <p className="text-muted-foreground max-w-sm mb-6 text-sm">
-            Vous n'avez pas encore créé de flux. Les flux permettent à vos clients de remplir des formulaires complexes sans quitter WhatsApp.
-          </p>
-          <button
-            onClick={createFlow}
-            className="inline-flex items-center justify-center rounded-full text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-emerald-500 bg-[#fe5105] text-white shadow-sm hover:bg-[#e04602] h-9 px-4 py-2"
-          >
-            <Plus className="w-4 h-4 mr-2" />
-            Créer votre premier flux
-          </button>
-        </div>
+    <Page
+      title={SECTIONS.automations.label}
+      tabs={[...SECTIONS.automations.tabs]}
+      tab="flows"
+      actions={isManager && Boolean(items?.length) && <Button onClick={() => setCreating(true)}><Plus className="size-4" />Nouveau</Button>}
+    >
+      {failed ? (
+        <Empty icon="warning" title="Formulaires indisponibles" action={<Button onClick={load}>Réessayer</Button>} />
+      ) : !shown ? (
+        <SkeletonList rows={4} />
+      ) : !items!.length ? (
+        <>
+          <Empty icon="form" tone="blue" title="Posez vos questions dans WhatsApp" className="py-10">
+            Vos clients répondent sans quitter la conversation. Choisissez un départ, vous pourrez tout modifier.
+          </Empty>
+          {isManager && <FormStarts organizationId={organizationId} />}
+        </>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {flows.map((flow) => (
-            <div
-              key={flow.id}
-              onClick={() => router.push(`/dashboard/flows/${flow.id}`)}
-              className="group cursor-pointer bg-card border border-border rounded-xl p-5 hover:border-[#fe5105]/50 hover:bg-secondary/30 transition-all shadow-sm"
-            >
-              <div className="flex items-start justify-between mb-4">
-                <div className="flex items-center gap-3 overflow-hidden">
-                  <div className="w-10 h-10 rounded-lg bg-[#fe5105]/10 flex items-center justify-center shrink-0">
-                    <Layers className="w-5 h-5 text-[#fe5105]" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-foreground font-semibold truncate group-hover:text-[#fe5105] transition-colors text-sm">
-                      {flow.name}
-                    </h3>
-                    <div className="flex items-center gap-2 mt-1">
-                      <span
-                        className={cn(
-                          'text-[10px] px-2 py-0.5 rounded-full font-medium',
-                          flow.status === 'PUBLISHED'
-                            ? 'bg-emerald-500/10 text-emerald-500'
-                            : 'bg-amber-500/10 text-amber-500'
-                        )}
-                      >
-                        {flow.status === 'PUBLISHED' ? 'Publié' : 'Brouillon'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between mt-6">
-                <div className="text-xs text-muted-foreground">
-                  Modifié le {new Date(flow.created_at).toLocaleDateString()}
-                </div>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button className="h-7 w-7 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors rounded-lg hover:bg-secondary border border-transparent hover:border-border">
-                    <Edit3 className="w-3 h-3" />
+        <>
+          {items!.length > 7 && <SearchField value={query} onChange={setQuery} className="mb-4 max-w-sm" />}
+          <List className="stagger">
+            {shown.map((item) => {
+              const questions = formFields(item.flow_json).length
+              return (
+                <div key={item.id} className="relative flex min-h-[72px] items-center gap-4 px-4 transition-colors hover:bg-muted/70">
+                  <button type="button" onClick={() => router.push(`/dashboard/flows/${item.id}`)} className="flex min-w-0 flex-1 items-center gap-4 py-3 text-left after:absolute after:inset-0">
+                    <Icon name="form" tone={item.status === 'PUBLISHED' ? 'blue' : 'gray'} size={30} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px] font-medium">{item.name}</span>
+                      <span className="mt-0.5 block truncate text-[13px] text-muted-foreground">{[questions ? plural(questions, 'question') : 'Vide', item.responses_count > 0 && plural(item.responses_count, 'réponse')].filter(Boolean).join(' · ')}</span>
+                    </span>
+                    {statusChip(item)}
                   </button>
-                  <button
-                    onClick={(e) => deleteFlow(flow.id, e)}
-                    className="h-7 w-7 flex items-center justify-center text-muted-foreground hover:text-destructive transition-colors rounded-lg hover:bg-destructive/10 border border-transparent hover:border-border"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
+                  {isManager && (
+                    <span className="relative z-10">
+                      <Menu trigger={<Button variant="ghost" size="icon-sm" aria-label={`Actions pour ${item.name}`}><MoreHorizontal className="size-4" /></Button>}>
+                        <MenuItem onClick={() => void copy(item)}><Icon name="copy" size={18} />Dupliquer</MenuItem>
+                        <MenuSeparator />
+                        <MenuItem danger onClick={() => setDeleting(item)}><Icon name="trash" size={18} />Supprimer</MenuItem>
+                      </Menu>
+                    </span>
+                  )}
                 </div>
-              </div>
-            </div>
-          ))}
-        </div>
+              )
+            })}
+            {!shown.length && <p className="py-12 text-center text-[14px] text-muted-foreground">Rien sous ce nom.</p>}
+          </List>
+        </>
       )}
-    </div>
+      <NewForm organizationId={organizationId} open={creating} onOpenChange={setCreating} />
+      <Confirm open={Boolean(deleting)} onOpenChange={(open) => !open && setDeleting(null)} title={`Supprimer « ${deleting?.name} » ?`} description="Les réponses déjà reçues restent dans vos conversations. Les automatisations qui l’envoient s’arrêteront à cette étape." action="Supprimer" onConfirm={() => void remove()} />
+    </Page>
   )
 }

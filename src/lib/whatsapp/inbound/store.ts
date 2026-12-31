@@ -176,11 +176,19 @@ export async function storeInboundMessage(
     let orderId: string | undefined
     try {
       if (m.flowResponse && !m.isEcho) {
+        // Every form is sent with a token that starts with its Meta id
+        const metaFlowId = m.flowToken?.match(/^(\d+)_/)?.[1] ?? null
+        const { data: form } = metaFlowId
+          ? await supabaseAdmin.from('whatsapp_flows').select('id').eq('organization_id', organizationId).eq('meta_flow_id', metaFlowId).maybeSingle()
+          : { data: null }
+        const { flow_token: _token, ...answers } = m.flowResponse as Record<string, unknown>
         await supabaseAdmin.from('flow_responses').insert({
           organization_id: organizationId,
+          flow_id: form?.id ?? null,
+          meta_flow_id: metaFlowId,
           contact_phone: m.phone,
           contact_name: m.profileName,
-          response_data: m.flowResponse,
+          response_data: answers,
         })
       }
       if (m.productInquiry) {

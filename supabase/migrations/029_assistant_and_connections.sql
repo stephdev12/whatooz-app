@@ -143,3 +143,12 @@ GRANT EXECUTE ON FUNCTION increment_automation_executions(UUID) TO service_role;
 
 -- Automations: changes to a live automation wait here until they are published
 ALTER TABLE automations ADD COLUMN IF NOT EXISTS draft jsonb;
+
+-- Forms: every answer knows its form, those received before too
+UPDATE flow_responses
+   SET meta_flow_id = COALESCE(meta_flow_id, substring(response_data->>'flow_token' from '^([0-9]+)_'))
+ WHERE flow_id IS NULL AND response_data ? 'flow_token';
+UPDATE flow_responses r SET flow_id = f.id
+  FROM whatsapp_flows f
+ WHERE r.flow_id IS NULL AND f.meta_flow_id = r.meta_flow_id AND f.organization_id = r.organization_id;
+CREATE INDEX IF NOT EXISTS idx_flow_responses_flow ON flow_responses (flow_id, created_at DESC);

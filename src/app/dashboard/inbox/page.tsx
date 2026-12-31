@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ContactPanel } from '@/components/inbox/contact-panel'
@@ -13,6 +13,7 @@ import { Icon } from '@/components/ui/icon'
 import { useAuth } from '@/hooks/use-auth'
 import { useMedia } from '@/hooks/use-media'
 import { useOrganization } from '@/hooks/use-organization'
+import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 
 const PATH = '/dashboard/inbox'
@@ -24,7 +25,7 @@ function Inbox({ organizationId }: { organizationId: string }) {
   const inbox = useInbox(organizationId, selected)
   const wide = useMedia('(min-width: 1280px)')
   const [details, setDetails] = useState(false)
-  const [composing, setComposing] = useState(Boolean(params.get('to')))
+  const [composing, setComposing] = useState(false)
 
   // In the address: a conversation can be linked, and the phone's back gesture closes it
   const go = (id: string | null) => {
@@ -33,6 +34,28 @@ function Inbox({ organizationId }: { organizationId: string }) {
     else window.history.replaceState(null, '', url)
   }
   const open = selected ? inbox.open : null
+
+  // Coming from a contact, an order or an answer: their conversation if there is one, else a first message
+  const to = params.get('to')
+  useEffect(() => {
+    if (!to) return
+    let gone = false
+    void createClient()
+      .from('conversations')
+      .select('id')
+      .eq('organization_id', organizationId)
+      .eq('contact_phone', to.replace(/\D/g, ''))
+      .order('last_message_at', { ascending: false })
+      .limit(1)
+      .then(({ data }) => {
+        if (gone) return
+        if (data?.[0]) window.history.replaceState(null, '', `${PATH}?c=${data[0].id}`)
+        else setComposing(true)
+      })
+    return () => {
+      gone = true
+    }
+  }, [to, organizationId])
 
   const panel = open && (
     <ContactPanel
@@ -87,7 +110,7 @@ function Inbox({ organizationId }: { organizationId: string }) {
       <NewConversation
         organizationId={organizationId}
         lines={inbox.lines}
-        phone={params.get('to') ?? ''}
+        phone={to ?? ''}
         open={composing}
         onOpenChange={setComposing}
         onStarted={(id) => {

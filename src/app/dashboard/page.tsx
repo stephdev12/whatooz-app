@@ -30,7 +30,11 @@ export default function HomePage() {
     let current = true
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
     api(`/api/overview?days=${period}&tz=${encodeURIComponent(tz)}`, id)
-      .then((d) => current && (setData(d), setError(null)))
+      .then((d) => {
+        if (!current) return
+        setData(d)
+        setError(null)
+      })
       .catch((e) => current && setError(e.message))
     return () => {
       current = false
@@ -43,7 +47,7 @@ export default function HomePage() {
     { done: data.setup.automation, title: 'Créer une première automatisation', href: '/dashboard/automations', icon: 'automation' as const, tone: 'amber' as const },
     { done: data.setup.ai, title: 'Connecter votre IA à Whatooz', href: '/dashboard/assistant/connections', icon: 'connect' as const, tone: 'violet' as const },
   ]
-  const remaining = steps?.filter((x) => !x.done).length ?? 0
+  const remaining = steps?.filter((x: { done: boolean }) => !x.done).length ?? 0
 
   return (
     <Page
@@ -79,7 +83,7 @@ export default function HomePage() {
         <div className="stagger">
           {remaining > 0 && (
             <List title={`Pour bien démarrer, ${plural(remaining, 'étape')}`}>
-              {steps!.map((x) => (
+              {steps!.map((x: NonNullable<typeof steps>[number]) => (
                 <Row
                   key={x.href}
                   icon={x.icon}

@@ -121,7 +121,7 @@ export function buildTemplateComponents(components: Component[] | null | undefin
     if (type === 'COPY_CODE' || type === 'COUPON_CODE')
       return { type: 'button', sub_type: 'coupon_code', index, parameters: [{ type: 'coupon_code', coupon_code: valueOf(f('code'), person, organization, String([b.example].flat()[0] ?? '')) }] }
     if (type === 'FLOW')
-      return { type: 'button', sub_type: 'flow', index, parameters: [{ type: 'action', action: { flow_token: `flow_${person.id || person.phone || Date.now()}` } }] }
+      return { type: 'button', sub_type: 'flow', index, parameters: [{ type: 'action', action: { flow_token: `${b.flow_id ?? 'flow'}_${person.id || person.phone || Date.now()}` } }] }
     return null
   }
 

@@ -108,17 +108,17 @@ export async function POST(request: Request) {
         const { data: flow } = await supabaseAdmin.from('whatsapp_flows').select('*').eq('id', body.flowId).eq('organization_id', organizationId).maybeSingle()
         if (!flow) return refuse('Formulaire introuvable', 404)
         if (!/^\d+$/.test(flow.meta_flow_id ?? '')) return refuse('Publiez d’abord ce formulaire.')
-        const cta = flow.flow_cta || 'Ouvrir'
-        text = body.text || flow.body_text || `Remplissez « ${flow.name} » en touchant le bouton.`
+        const meta = flow.flow_json?._ui_meta ?? {}
+        text = body.text || meta.body_text || `Remplissez « ${flow.name} » en touchant le bouton.`
         sent = await sendFlowMessage({
           ...common,
           flowId: flow.meta_flow_id,
           flowToken: `${flow.meta_flow_id}_${Date.now()}`,
-          flowCta: cta,
+          flowCta: meta.flow_cta || 'Ouvrir',
           bodyText: text,
-          headerText: flow.header_text || undefined,
-          headerImageUrl: flow.flow_json?._ui_meta?.header_image_url || undefined,
-          footerText: flow.footer_text || undefined,
+          headerText: meta.header_text || undefined,
+          headerImageUrl: meta.header_image_url || undefined,
+          footerText: meta.footer_text || undefined,
           screen: flow.flow_json?.screens?.[0]?.id || 'INIT',
           mode: flow.status === 'DRAFT' ? 'draft' : undefined,
         })
