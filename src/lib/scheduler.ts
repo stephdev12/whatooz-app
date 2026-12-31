@@ -22,10 +22,11 @@ export async function runDueWork() {
 
 /**
  * Wakes the scheduler from normal activity (a message arrives, a dashboard is open),
- * at most once a minute for the whole platform. An external cron stays useful for quiet hours.
+ * at most once a minute for the whole platform. The database calls every minute with 0:
+ * it always runs, and activity has nothing left to do.
  */
-export async function tick() {
-  const { data: mine, error } = await supabaseAdmin.rpc('claim_tick', { p_name: 'main', p_every_seconds: 60 })
+export async function tick(everySeconds = 60) {
+  const { data: mine, error } = await supabaseAdmin.rpc('claim_tick', { p_name: 'main', p_every_seconds: everySeconds })
   if (error || !mine) return null
   return runDueWork()
 }
