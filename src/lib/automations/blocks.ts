@@ -101,10 +101,11 @@ export const choicesOf = (d: Data): Choice[] => (Array.isArray(payload(d).choice
 export const newChoice = (label = ''): Choice => ({ id: `c_${Math.random().toString(36).slice(2, 10)}`, label })
 
 const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-/** Where a reply leads after a question with choices: tapped, typed by name, or by its number. */
-export function replyPath(node: { id: string; data: Data }, edges: { source: string; target: string; sourceHandle?: string | null }[], text: string) {
+/** Where a reply leads after a question with choices: tapped (its id), typed by name, or by its number. */
+export function replyPath(node: { id: string; data: Data }, edges: { source: string; target: string; sourceHandle?: string | null }[], text: string, tappedId?: string) {
   const said = plain(text)
-  const choice = choicesOf(node.data).find((c, i) => c.label.trim() === text.trim() || (said && (said === plain(c.label) || said === String(i + 1))))
+  const choices = choicesOf(node.data)
+  const choice = choices.find((c) => c.id === tappedId) ?? choices.find((c, i) => c.label.trim() === text.trim() || (said && (said === plain(c.label) || said === String(i + 1))))
   return { known: Boolean(choice), next: edges.filter((e) => e.source === node.id && e.sourceHandle === (choice?.id ?? 'other')).map((e) => e.target) }
 }
 

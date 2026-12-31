@@ -5,7 +5,7 @@ import { getSubscriptionState } from '@/lib/quota'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { sendTemplateMessage, listTemplates } from '@/lib/whatsapp/meta-api'
-import { buildTemplateComponents, renderTemplate } from '@/lib/templates/fill'
+import { buildTemplateComponents, hasExpiredMedia, renderTemplate } from '@/lib/templates/fill'
 import { componentsOf } from '@/lib/templates/compiler'
 
 export interface DispatchResult {
@@ -82,10 +82,19 @@ export async function resolveTemplate(organizationId: string, payload: any, waba
   let language = payload.templateLanguage || payload.languageCode
   let components: any[] = Array.isArray(payload.templateComponents) ? payload.templateComponents : []
   if (!language || !components.length) {
-    const { data } = await supabaseAdmin.from('whatsapp_templates').select('language, compiled_payload, definition_json').eq('organization_id', organizationId).eq('name', name)
+    const { data } = await supabaseAdmin.from('whatsapp_templates').select('id, language, compiled_payload, definition_json').eq('organization_id', organizationId).eq('name', name)
     const row = data?.find((t) => t.language === language) ?? data?.[0]
     language ||= row?.language
-    if (!components.length && row) components = componentsOf(row)
+    if (!components.length && row) {
+      components = componentsOf(row)
+      if (wabaId && hasExpiredMedia(components)) {
+        const fresh: any = (await listTemplates({ wabaId, accessToken }).catch(() => [])).find((t: any) => t.name === name && t.language === row.language)
+        if (fresh?.components?.length) {
+          components = componentsOf({ ...row, compiled_payload: fresh.components })
+          await supabaseAdmin.from('whatsapp_templates').update({ compiled_payload: fresh.components }).eq('id', row.id)
+        }
+      }
+    }
   }
   if (!components.length && wabaId) {
     const found: any = (await listTemplates({ wabaId, accessToken }).catch(() => [])).find((t: any) => t.name === name)

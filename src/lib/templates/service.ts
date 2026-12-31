@@ -130,6 +130,26 @@ export async function syncTemplates(organizationId: string) {
   return remote.length
 }
 
+/** Once a day: the pictures Meta lends for a month are asked again before they expire. */
+export async function renewTemplates() {
+  const { data: mine } = await supabaseAdmin.rpc('claim_tick', { p_name: 'templates', p_every_seconds: 86_400 })
+  if (!mine) return 0
+  const { data, error } = await supabaseAdmin
+    .from('whatsapp_templates')
+    .select('organization_id')
+    .eq('status', 'APPROVED')
+    .lt('updated_at', new Date(Date.now() - 20 * 86_400_000).toISOString())
+    .order('updated_at')
+  if (error) throw error
+  const until = Date.now() + 20_000
+  let renewed = 0
+  for (const id of new Set((data ?? []).map((t) => t.organization_id as string))) {
+    if (Date.now() > until) break
+    await syncTemplates(id).then(() => renewed++, (e) => console.warn(`[Templates] ${id} not renewed`, e.message))
+  }
+  return renewed
+}
+
 /** Meta's answer to a review, received by the webhook. */
 export async function applyTemplateStatus(value: any) {
   const id = value?.message_template_id && String(value.message_template_id)

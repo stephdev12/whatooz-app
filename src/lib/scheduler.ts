@@ -4,6 +4,7 @@ import { processDueWaits } from '@/lib/automations/runtime'
 import { sendDueScheduledMessages } from '@/lib/whatsapp/outbound'
 import { reconcilePendingPayments } from '@/lib/payments/reconcile'
 import { readWaitingEvents } from '@/lib/whatsapp/inbound/sync'
+import { renewTemplates } from '@/lib/templates/service'
 
 /** Everything that is due: automation delays, scheduled campaigns, payments without webhook. */
 export async function runDueWork() {
@@ -13,6 +14,7 @@ export async function runDueWork() {
     sendDueScheduledMessages(),
     dispatchDueCampaigns(),
     readWaitingEvents(),
+    renewTemplates(),
   ])
   const [workflows, payments, messages, campaigns, history] = all
   for (const r of all) if (r.status === 'rejected') console.error('[Scheduler]', r.reason)

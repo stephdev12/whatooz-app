@@ -24,13 +24,20 @@ const VARIABLE = /\{\{\s*([\w-]+)\s*\}\}/g
 const upper = (v: unknown) => String(v ?? '').toUpperCase()
 const variablesOf = (text?: string) => [...(text ?? '').matchAll(VARIABLE)].map((m) => m[1])
 const isUrl = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//.test(v)
-const exampleMedia = (c: Component) => [c.example?.header_url?.[0], c.example?.header_handle?.[0]].find(isUrl)
+/** Meta's link to the example file works for a month: `oe` is its last second, in hexadecimal */
+const isExpired = (url: string) => parseInt(url.match(/[?&]oe=([0-9a-f]+)/i)?.[1] ?? '', 16) * 1000 < Date.now() + 3_600_000
+const exampleLinks = (c: Component) => [c.example?.header_url?.[0], c.example?.header_handle?.[0]].filter(isUrl)
+const exampleMedia = (c: Component) => exampleLinks(c).find((url) => !isExpired(url))
 const isDynamicUrl = (b: Component) => upper(b.type) === 'URL' && (variablesOf(b.url).length > 0 || b.url_type === 'DYNAMIC')
 
 // Older campaigns used several spellings for the same field: all of them are still read
 const lookup = (filling: Filling, ...keys: string[]) => keys.map((k) => filling[k]).find(Boolean)
 
 const MEDIA_LABEL: Record<string, string> = { image: 'Image', video: 'Vidéo', document: 'Document' }
+
+/** The example file was there, and its link no longer works: Meta has to give a new one. */
+export const hasExpiredMedia = (components: Component[] | null | undefined): boolean =>
+  (components ?? []).some((c) => (exampleLinks(c).length > 0 && !exampleMedia(c)) || (c.cards ?? []).some((card: Component) => hasExpiredMedia(card.components)))
 
 /** A carousel of catalog products */
 const isProducts = (c: Component) => upper(c.type) === 'CAROUSEL' && (c.cards ?? []).some((card: Component) => card.components?.some((p: Component) => upper(p.type) === 'HEADER' && upper(p.format) === 'PRODUCT'))

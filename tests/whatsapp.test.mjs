@@ -3,8 +3,9 @@ import test from 'node:test'
 import { buildGraph } from '../src/lib/automations/steps.ts'
 import { problemOf, replyPath } from '../src/lib/automations/blocks.ts'
 import { compileTemplate, componentsOf } from '../src/lib/templates/compiler.ts'
-import { buildTemplateComponents, templateFields } from '../src/lib/templates/fill.ts'
+import { buildTemplateComponents, hasExpiredMedia, missingFields, templateFields } from '../src/lib/templates/fill.ts'
 import { openingOf } from '../src/lib/whatsapp/flows/code.ts'
+import { parseInboundMessage } from '../src/lib/whatsapp/inbound/parse.ts'
 
 test('une question à choix : un chemin par réponse', () => {
   const { nodes, edges } = buildGraph({ type: 'mot_cle', valeur: 'menu' }, [
@@ -21,6 +22,42 @@ test('une question à choix : un chemin par réponse', () => {
   assert.deepEqual(to('2'), { known: true, next: [hours.id] }, 'par son numéro')
   assert.deepEqual(to('Vous livrez ?'), { known: false, next: [] }, 'autre réponse, rien de prévu')
   assert.equal(edges.filter((e) => e.source === question.id && e.sourceHandle === 'timeout').length, 1)
+})
+
+test('un bouton touché est reconnu par son identifiant, même renommé depuis', () => {
+  const { nodes, edges } = buildGraph({ type: 'mot_cle', valeur: 'menu' }, [
+    { id: 'q', action: 'choix', texte: 'Que souhaitez-vous ?', choix: [{ texte: 'Prix', suite: 'p' }, { texte: 'Horaires', suite: 'h' }] },
+    { id: 'p', action: 'message', texte: 'Nos prix', suite: 'fin' },
+    { id: 'h', action: 'message', texte: 'Nos horaires', suite: 'fin' },
+  ])
+  const [, question, , hours] = nodes
+  const id = question.data.actionPayload.choices[1].id
+  assert.deepEqual(replyPath(question, edges, 'Ancien nom', id), { known: true, next: [hours.id] })
+
+  const tap = (interactive) => parseInboundMessage({ id: 'w', from: '237600000000', type: 'interactive', context: { id: 'question' }, interactive }, {}, 'messages')
+  const button = tap({ type: 'button_reply', button_reply: { id, title: 'Horaires' } })
+  assert.deepEqual([button.choiceId, button.contextWamid, button.text], [id, 'question', 'Horaires'])
+  assert.equal(tap({ type: 'list_reply', list_reply: { id, title: 'Horaires' } }).choiceId, id)
+  assert.equal(parseInboundMessage({ id: 'w', from: '237600000000', type: 'text', text: { body: 'Horaires' } }, {}, 'messages').choiceId, null)
+})
+
+test('image d’exemple : jamais envoyée quand le lien de Meta a expiré', () => {
+  const link = (seconds) => `https://scontent.whatsapp.net/v/x.jpg?ccb=1&oe=${Math.floor(Date.now() / 1000 + seconds).toString(16).toUpperCase()}`
+  const header = (url) => ({ type: 'HEADER', format: 'IMAGE', example: { header_handle: [url] } })
+  const body = { type: 'BODY', text: 'Bonjour' }
+  const sent = (components, filling = {}) => buildTemplateComponents(components, filling, {}, '')[0].parameters[0].image.link
+  const [fresh, old] = [link(86400), link(-86400)]
+
+  assert.equal(hasExpiredMedia([header(fresh), body]), false)
+  assert.equal(sent([header(fresh), body]), fresh)
+  assert.deepEqual(missingFields([header(fresh), body], {}), [])
+
+  assert.equal(hasExpiredMedia([header(old), body]), true)
+  assert.throws(() => sent([header(old), body]), /manquant/)
+  assert.deepEqual(missingFields([header(old), body], {}).map((f) => f.kind), ['image'])
+  assert.equal(sent([header(old), body], { header_media_url: { customText: 'https://a.test/b.jpg' } }), 'https://a.test/b.jpg')
+  assert.equal(hasExpiredMedia([{ type: 'CAROUSEL', cards: [{ components: [header(old)] }] }]), true)
+  assert.equal(hasExpiredMedia([{ type: 'HEADER', format: 'IMAGE', example: { header_url: ['https://a.test/ours.jpg'], header_handle: [old] } }]), false, 'notre copie suffit')
 })
 
 test('deux choix identiques ou vides sont refusés', () => {

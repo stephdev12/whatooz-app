@@ -14,6 +14,8 @@ export interface InboundMessage {
   timestamp: string
   isEcho: boolean
   contextWamid: string | null
+  /** Button or list line that was tapped */
+  choiceId: string | null
   flowResponse: Record<string, unknown> | null
   flowToken: string | null
   productInquiry: string | null
@@ -102,6 +104,7 @@ export function parseInboundMessage(msg: any, value: any, field: string): Inboun
     timestamp: msg.timestamp ? new Date(parseInt(msg.timestamp) * 1000).toISOString() : new Date().toISOString(),
     isEcho,
     contextWamid: msg.context?.id || null,
+    choiceId: msg.interactive?.button_reply?.id ?? msg.interactive?.list_reply?.id ?? null,
     flowResponse,
     flowToken,
     productInquiry: isEcho ? null : msg.context?.referred_product?.product_retailer_id ?? null,
