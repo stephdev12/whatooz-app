@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pas de connexion — Whatooz</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f4f2; --ink: #191918; --soft: #6d6c68; --on: #fff }
+  @media (prefers-color-scheme: dark) { :root { --bg: #101010; --ink: #f3f2ef; --soft: #a3a19b; --on: #191918 } }
+  body { margin: 0; min-height: 100dvh; display: grid; place-content: center; justify-items: center; padding: 24px; box-sizing: border-box; text-align: center; background: var(--bg); color: var(--ink); font: 15px/1.6 system-ui, sans-serif }
+  svg { width: 168px; animation: nap 4.5s ease-in-out infinite; transform-origin: 50% 90% }
+  h1 { margin: 26px 0 0; font-size: 26px; line-height: 1.15; letter-spacing: -.02em }
+  p { margin: 8px 0 24px; max-width: 30ch; color: var(--soft) }
+  button { height: 46px; padding: 0 26px; border: 0; border-radius: 99px; background: var(--ink); color: var(--on); font: 600 15px system-ui, sans-serif; cursor: pointer }
+  button:active { transform: scale(.97) }
+  @keyframes nap { 50% { transform: scale(1.025, .98) } }
+  @media (prefers-reduced-motion: reduce) { svg { animation: none } }
+</style>
+</head>
+<body>
+<svg viewBox="98 71 544 578" aria-hidden="true"><path fill="#fe5105" d="M290 603C254 596 228 647 180 647H142C118 647 108 614 124 592C140 568 168 545 146 497A272 272 0 1 1 290 603Z"/><path d="M262 312Q300 346 338 312M402 312Q440 346 478 312" fill="none" stroke="#191918" stroke-width="16" stroke-linecap="round"/></svg>
+<h1>Pas de connexion</h1>
+<p>Vos messages arrivent quand même. Ils seront là dès que le réseau revient.</p>
+<button onclick="location.reload()">Réessayer</button>
+<script>addEventListener('online', () => location.reload())</script>
+</body>
+</html>

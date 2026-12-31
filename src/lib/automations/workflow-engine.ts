@@ -1,4 +1,4 @@
-import { holderChange } from '@/lib/conversations/assign'
+import { holderChange, tellHolder } from '@/lib/conversations/assign'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import {
   sendTextMessage,
@@ -612,7 +612,8 @@ export async function executeActionNode(
         return { skipped: true, reason: e.message }
       }
       const query = supabaseAdmin.from('conversations').update({ ...change, updated_at: new Date().toISOString() }).eq('organization_id', context.organizationId)
-      await (context.conversationId ? query.eq('id', context.conversationId) : query.eq('contact_phone', context.contact.phone))
+      const { data: given } = await (context.conversationId ? query.eq('id', context.conversationId) : query.eq('contact_phone', context.contact.phone)).select('id, organization_id, assigned_user_id, contact_name, contact_phone')
+      for (const conversation of given ?? []) await tellHolder(conversation)
       // The message that started the automation is still waiting for its answer
       if (holder === 'assistant' && context.message?.id && context.conversationId && context.contact.id) {
         const answer = await replyWithAssistant({

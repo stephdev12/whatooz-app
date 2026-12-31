@@ -53,8 +53,9 @@ export const SECTIONS = {
     icon: 'assistant',
     tone: 'violet',
     tabs: [
-      { value: 'assistant', label: 'Réponses auto', href: '/dashboard/assistant' },
+      { value: 'assistant', label: 'Réponses', href: '/dashboard/assistant' },
       { value: 'connections', label: 'Mon IA', href: '/dashboard/assistant/connections' },
+      { value: 'reports', label: 'Rapports', href: '/dashboard/assistant/reports' },
     ],
   },
   team: { label: 'Équipe', href: '/dashboard/team', icon: 'team', tone: 'sky' },

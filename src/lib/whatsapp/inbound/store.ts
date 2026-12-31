@@ -11,12 +11,14 @@ export interface StoredMessage {
   customer: { phone: string; name: string }
   orderId?: string
   isFirstMessage: boolean
+  /** Who answers there: a member's user_id, the assistant, or nobody in particular */
+  holder: string | null
 }
 
 async function upsertConversation(organizationId: string, phoneNumberId: string, customer: Customer, m: InboundMessage) {
   const { data: rows, error } = await supabaseAdmin
     .from('conversations')
-    .select('id, unread_count, contact_name, status, last_customer_message_at')
+    .select('id, unread_count, contact_name, status, last_customer_message_at, assigned_user_id, assistant_assigned')
     .eq('organization_id', organizationId)
     .eq('contact_phone', customer.phone)
     .eq('phone_number_id', phoneNumberId)
@@ -48,7 +50,7 @@ async function upsertConversation(organizationId: string, phoneNumberId: string,
       })
       .eq('id', known.id)
     if (updateError) throw updateError
-    return { id: known.id as string, created: false }
+    return { id: known.id as string, created: false, holder: known.assistant_assigned ? 'assistant' : (known.assigned_user_id as string | null) }
   }
 
   const { data: created, error: insertError } = await supabaseAdmin
@@ -66,7 +68,7 @@ async function upsertConversation(organizationId: string, phoneNumberId: string,
     .select('id')
     .single()
   if (insertError) throw insertError
-  return { id: created.id as string, created: true }
+  return { id: created.id as string, created: true, holder: null }
 }
 
 async function storeOrder(organizationId: string, customer: Customer, conversationId: string, m: InboundMessage) {
@@ -192,6 +194,7 @@ export async function storeInboundMessage(
       customer: { phone: customer.phone, name: customer.name ?? '' },
       orderId,
       isFirstMessage: conversation.created,
+      holder: conversation.holder,
     }
   } catch (e) {
     await supabaseAdmin.from('processed_messages').delete().match(claim)

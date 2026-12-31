@@ -1,0 +1,40 @@
+/* The bubble of the logo, awake. Lids and cheeks have the colour of the body: they only show over the eyes. */
+.stage { transform-box: fill-box; transform-origin: 50% 60%; }
+.arrive { animation: arrive 0.7s cubic-bezier(0.34, 1.35, 0.5, 1) both; }
+.body { transform-box: fill-box; transform-origin: 50% 90%; animation: breathe 5.5s ease-in-out infinite; }
+.face { transition: transform 0.32s var(--ease-out); }
+.eye, .lid, .cheek { transform-box: fill-box; transform-origin: center; transition: transform 0.22s var(--ease-out); }
+.eye { transition-duration: 0.12s; }
+.lid { transform: translateY(-30px); }
+.cheek { transform: translateY(42px); }
+.closed { opacity: 0; }
+.stage[data-look='sad'] .glint { opacity: 0; }
+
+.stage[data-look='blink'] .eye { transform: scaleY(0.09); }
+.stage[data-look='shut'] .eye { transform: scaleY(0); }
+.stage[data-look='shut'] .closed { opacity: 1; transition: opacity 0.06s 0.07s; }
+.stage[data-look='wide'] .eye { transform: scale(1.16); }
+.stage[data-look='happy'] .cheek { transform: translateY(-7px); }
+.stage[data-look='sad'] .lid { transform: translateY(3px) rotate(-20deg); }
+.stage[data-look='sad'] .right .lid { transform: translateY(3px) rotate(20deg); }
+
+.stage[data-look='happy'] .jump { animation: jump 0.62s cubic-bezier(0.3, 0, 0.3, 1); }
+.stage[data-look='sad'] .jump { animation: no 0.5s ease-in-out; }
+.jump { transform-box: fill-box; transform-origin: 50% 100%; }
+
+@keyframes arrive { from { opacity: 0; transform: translateY(12%) scale(0.72); } }
+@keyframes breathe { 50% { transform: scale(1.012, 0.992); } }
+@keyframes jump {
+  18% { transform: scale(1.05, 0.93); }
+  48% { transform: translateY(-7%) scale(0.97, 1.04); }
+  80% { transform: scale(1.03, 0.97); }
+}
+@keyframes no {
+  20% { transform: translateX(-2.4%) rotate(-1.4deg); }
+  45% { transform: translateX(2%) rotate(1.2deg); }
+  70% { transform: translateX(-1%) rotate(-0.6deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage, .body, .jump { animation: none !important; }
+}

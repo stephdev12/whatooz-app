@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useTheme } from 'next-themes'
+import { useInstaller } from '@/components/shell/installer'
 import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -20,6 +21,7 @@ import { isPlatformAdmin } from '@/lib/admin'
 import { api } from '@/lib/api'
 import { formatPhone, plural } from '@/lib/format'
 import { notify } from '@/lib/notify'
+import { pushState, type PushState } from '@/lib/push/device'
 import { play, setSoundsEnabled, soundsEnabled } from '@/lib/sound'
 import { createClient } from '@/lib/supabase/client'
 
@@ -116,24 +118,21 @@ export default function SettingsPage() {
   )
 }
 
+const PUSH_LABEL: Record<PushState, string> = { on: 'Activées', off: 'Désactivées', blocked: 'Bloquées', install: 'À installer', unsupported: '' }
+
 /** Choices kept on this device: they apply at once. */
 function Device() {
   const { theme, setTheme } = useTheme()
   const [ready, setReady] = useState(false)
   const [sounds, setSounds] = useState(true)
-  const [notices, setNotices] = useState<NotificationPermission | 'none'>('none')
+  const [notices, setNotices] = useState<PushState | null>(null)
+  const { how, start, guide } = useInstaller()
   useEffect(() => {
     setReady(true)
     setSounds(soundsEnabled())
-    if (typeof Notification !== 'undefined') setNotices(Notification.permission)
+    void pushState().then(setNotices)
   }, [])
 
-  const allow = async () => {
-    const answer = await Notification.requestPermission()
-    setNotices(answer)
-    if (answer === 'granted') notify.done('Notifications activées')
-    else if (answer === 'denied') notify.info('Votre navigateur les bloque', 'Autorisez Whatooz dans les réglages du site, à côté de l’adresse.')
-  }
   return (
     <List title="Cet appareil">
       <Row icon="palette" tone="violet" title="Thème">
@@ -142,11 +141,9 @@ function Device() {
       <Row icon="sound" tone="rose" title="Sons">
         <Switch ariaLabel="Sons" checked={sounds} onCheckedChange={(on) => { setSoundsEnabled(on); setSounds(on); if (on) play('success') }} />
       </Row>
-      {notices !== 'none' && (
-        <Row icon="bell" tone="orange" title="Notifications" detail={notices === 'denied' ? 'Bloquées par votre navigateur' : undefined} value={notices === 'granted' ? 'Activées' : undefined}>
-          {notices === 'default' && <Button size="sm" variant="secondary" onClick={() => void allow()}>Activer</Button>}
-        </Row>
-      )}
+      <Row icon="bell" tone="orange" title="Notifications" value={notices && PUSH_LABEL[notices]} href="/dashboard/settings/notifications" />
+      {how !== 'none' && how !== 'installed' && <Row icon="download" tone="sky" title="Installer l’application" onClick={() => void start()} />}
+      {guide}
     </List>
   )
 }

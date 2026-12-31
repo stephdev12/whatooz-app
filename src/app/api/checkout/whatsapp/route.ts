@@ -1,5 +1,7 @@
-import { NextResponse } from 'next/server'
+import { after, NextResponse } from 'next/server'
 import { createShopOrder, parseCustomer, validateCart } from '@/lib/commerce/cart'
+import { formatMoney } from '@/lib/format'
+import { tell } from '@/lib/push/send'
 import { rateLimit, clientIp } from '@/lib/rate-limit'
 
 /** Public shop order, confirmed in WhatsApp with the merchant. */
@@ -21,7 +23,9 @@ export async function POST(req: Request) {
       customer: parsed.customer,
       provider: 'whatsapp',
     })
-    return NextResponse.json({ order_id: orderId, total: validation.cart.totalAmount, currency: validation.cart.currency })
+    const { totalAmount, currency } = validation.cart
+    after(() => tell(body.organization_id, 'sale', { title: `Nouvelle commande, ${formatMoney(totalAmount, currency)}`, body: parsed.customer.name, url: '/dashboard/orders', tag: `order-${orderId}` }))
+    return NextResponse.json({ order_id: orderId, total: totalAmount, currency })
   } catch (error) {
     console.error('[Checkout WhatsApp]', error)
     return NextResponse.json({ error: "La commande n'a pas pu être enregistrée. Réessayez." }, { status: 500 })

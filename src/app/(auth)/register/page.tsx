@@ -7,6 +7,7 @@ import { AuthShell, authLink } from '@/components/auth/auth-shell'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/ui/label'
+import { PasswordInput } from '@/components/ui/password-input'
 import { Select } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { queryParam, safeNext } from '@/lib/safe-next'
@@ -48,7 +49,9 @@ export default function RegisterPage() {
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
   const [query, setQuery] = useState('')
+  const mood = error ? 'sad' : done ? 'happy' : undefined
   const phone = `+${country}${local.replace(/\D/g, '').replace(/^0+/, '')}`
 
   useEffect(() => {
@@ -101,6 +104,7 @@ export default function RegisterPage() {
         await supabase.from('profiles').insert({ user_id: data.user.id, full_name: name.trim(), email: email.trim(), whatsapp_number: phone, platform_role: 'USER' })
       }
       play('success')
+      setDone(true)
       // Without a session, the address has to be confirmed first
       if (!data.session) return setStep('confirm')
       router.push(safeNext('/dashboard'))
@@ -108,13 +112,14 @@ export default function RegisterPage() {
     })
 
   if (step === 'confirm') {
-    return <AuthShell title="Dernière étape" text={<>Ouvrez le lien envoyé à {email.trim()} pour activer votre compte.</>} />
+    return <AuthShell mood="happy" title="Dernière étape" text={<>Ouvrez le lien envoyé à {email.trim()} pour activer votre compte.</>} />
   }
 
   if (step === 'code') {
     return (
       <AuthShell
         title="Entrez le code"
+        mood={mood}
         text={<>Il vient d’arriver sur WhatsApp au {phone}.</>}
         footer={
           <button type="button" onClick={() => setStep('details')} className={authLink}>
@@ -158,6 +163,7 @@ export default function RegisterPage() {
   return (
     <AuthShell
       title="Créez votre compte"
+      mood={mood}
       footer={
         <>
           Déjà inscrit ?{' '}
@@ -181,7 +187,7 @@ export default function RegisterPage() {
           <Input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
         </Field>
         <Field label="Mot de passe" hint="8 caractères au moins">
-          <Input id="password" type="password" autoComplete="new-password" minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <PasswordInput id="password" autoComplete="new-password" minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
         <Field label="Numéro WhatsApp" hint="Pour recevoir votre code de vérification">
           <div className="flex gap-2">

@@ -1,4 +1,5 @@
-import { addressOf, isUserId } from '@/lib/format'
+import { addressOf, formatPhone, isUserId } from '@/lib/format'
+import { tell } from '@/lib/push/send'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { customerOf } from './customer'
 import { contentOf } from './parse'
@@ -178,9 +179,19 @@ export async function applyAccountUpdate(entryId: string, value: any) {
   const wabaId = value.waba_info?.waba_id ?? entryId
   const cut = CUT.includes(value.event) && value.ban_info?.waba_ban_state !== 'REINSTATE'
   if (!cut && value.event !== 'ACCOUNT_RECONNECTED' && value.event !== 'DISABLED_UPDATE') return
+  // Several events tell the same cut: only the numbers still linked are news
+  const { data: linked } = cut ? await supabaseAdmin.from('whatsapp_config').select('organization_id, display_phone_number').eq('waba_id', wabaId).eq('connected', true) : { data: null }
   const { error } = await supabaseAdmin
     .from('whatsapp_config')
     .update({ connected: !cut, disconnect_reason: cut ? value.disconnection_info?.reason ?? value.event : null, updated_at: new Date().toISOString() })
     .eq('waba_id', wabaId)
   if (error) throw error
+  for (const n of linked ?? []) {
+    await tell(n.organization_id, 'alert', {
+      title: 'WhatsApp est déconnecté',
+      body: `${formatPhone(n.display_phone_number) || 'Votre numéro'} ne reçoit plus de messages. Reliez-le de nouveau.`,
+      url: '/dashboard/settings/numbers',
+      tag: `number-${wabaId}`,
+    })
+  }
 }

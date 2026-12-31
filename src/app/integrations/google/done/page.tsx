@@ -14,5 +14,5 @@ export default function GoogleDonePage() {
     window.opener.postMessage({ type: 'google-oauth', status }, window.location.origin)
     setTimeout(() => window.close(), 400)
   }, [])
-  return <AuthShell title={!status ? 'Un instant' : status === 'connected' ? 'Google est relié' : status === 'cancelled' ? 'Connexion annulée' : 'Google n’a pas pu être relié'} text="Fermez cette fenêtre pour revenir à votre automatisation." />
+  return <AuthShell mood={!status ? undefined : status === 'connected' ? 'happy' : 'sad'} title={!status ? 'Un instant' : status === 'connected' ? 'Google est relié' : status === 'cancelled' ? 'Connexion annulée' : 'Google n’a pas pu être relié'} text="Fermez cette fenêtre pour revenir à votre automatisation." />
 }
