@@ -33,7 +33,7 @@ export const metadata: Metadata = {
     title: 'Whatooz — Automatisation WhatsApp en Afrique',
     description:
       'La plateforme premium d\'automatisation WhatsApp en Afrique par Onlice.',
-    url: 'https://whatooz.space',
+    url: 'https://www.whatooz.space',
     siteName: 'Whatooz',
     type: 'website',
     images: [

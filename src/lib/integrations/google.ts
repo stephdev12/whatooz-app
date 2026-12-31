@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { siteUrl } from '@/lib/site'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 
@@ -13,10 +14,7 @@ export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
 ]
 
-function appUrl() {
-  return (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000').replace(/\/$/, '')
-}
-export const googleRedirectUri = () => `${appUrl()}/api/integrations/google/callback`
+export const googleRedirectUri = () => `${siteUrl()}/api/integrations/google/callback`
 
 // ---- signed OAuth state (CSRF protection) ----------------------------------
 const stateKey = () => process.env.ENCRYPTION_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || 'dev'

@@ -11,7 +11,7 @@ Whatooz, par Onlice, réunit les messages, les ventes et les diffusions WhatsApp
 - Relier sa propre IA (Claude, ChatGPT, Le Chat) et lui demander tout cela.
 
 ## Relier une IA
-Le serveur MCP est à l'adresse https://whatooz.space/api/mcp. La connexion se fait avec le compte Whatooz de la personne.
+Le serveur MCP est à l'adresse https://www.whatooz.space/api/mcp. La connexion se fait avec le compte Whatooz de la personne.
 
 ## Forfaits
 Starter 5 000 FCFA, Growth 15 000 FCFA, Business 35 000 FCFA par mois. Essai de 30 jours sans carte bancaire.

@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import { siteUrl } from '@/lib/site'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { sendEmail } from '@/lib/email/resend'
 import { invitationEmail } from '@/lib/email/templates/invitation'
@@ -13,9 +14,6 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
 export const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex')
 
-function appUrl() {
-  return (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000').replace(/\/$/, '')
-}
 
 /** Who may grant which role: only an OWNER can create ADMINs. */
 export function canGrantRole(actor: OrgRole, target: string): boolean {
@@ -32,7 +30,7 @@ async function deliver(inv: { email: string; role: string; message?: string | nu
     supabaseAdmin.from('organizations').select('name').eq('id', orgId).single(),
     supabaseAdmin.from('profiles').select('full_name, email').eq('user_id', inviterId).maybeSingle(),
   ])
-  const link = `${appUrl()}/invite/${token}`
+  const link = `${siteUrl()}/invite/${token}`
   const mail = invitationEmail({
     orgName: org?.name ?? 'votre équipe',
     inviterName: inviter?.full_name || inviter?.email || 'Un membre de votre équipe',

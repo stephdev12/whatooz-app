@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createShopOrder, parseCustomer, validateCart } from '@/lib/commerce/cart'
 import { createOrderPayment } from '@/lib/payments/order-payment'
 import { rateLimit, clientIp } from '@/lib/rate-limit'
+import { siteUrl } from '@/lib/site'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 
 /** Public shop checkout, paid online with SasPay. */
@@ -21,7 +22,6 @@ export async function POST(req: Request) {
   try {
     const { data: org } = await supabaseAdmin.from('organizations').select('name, slug').eq('id', organizationId).single()
     const orderId = await createShopOrder({ organizationId, cart: validation.cart, customer, provider: 'saspay' })
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || new URL(req.url).origin
     const payment = await createOrderPayment({
       organizationId,
       orderId,
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
       customerName: customer.name,
       customerPhone: customer.phone,
       customerEmail: customer.email,
-      returnUrl: `${appUrl}/shop/${org?.slug ?? ''}?paiement=retour`,
+      returnUrl: `${siteUrl(req)}/shop/${org?.slug ?? ''}?paiement=retour`,
       metadata: { source: 'shop' },
     })
     return NextResponse.json({ checkout_url: payment.checkoutUrl, order_id: orderId })
