@@ -3,7 +3,7 @@ import { dispatchDueCampaigns } from '@/lib/campaigns/schedule'
 import { processDueWaits } from '@/lib/automations/runtime'
 import { sendDueScheduledMessages } from '@/lib/whatsapp/outbound'
 import { reconcilePendingPayments } from '@/lib/payments/reconcile'
-import { readWaitingEvents } from '@/lib/whatsapp/inbound/sync'
+import { readEvents } from '@/lib/whatsapp/inbound/sync'
 import { renewTemplates } from '@/lib/templates/service'
 
 /** Everything that is due: automation delays, scheduled campaigns, payments without webhook. */
@@ -13,7 +13,7 @@ export async function runDueWork() {
     reconcilePendingPayments(),
     sendDueScheduledMessages(),
     dispatchDueCampaigns(),
-    readWaitingEvents(),
+    readEvents(),
     renewTemplates(),
   ])
   const [workflows, payments, messages, campaigns, history] = all

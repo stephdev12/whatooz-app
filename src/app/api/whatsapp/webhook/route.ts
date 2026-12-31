@@ -8,7 +8,7 @@ import { addressOf } from '@/lib/format'
 import { moveCustomer } from '@/lib/whatsapp/inbound/customer'
 import { parseInboundMessage } from '@/lib/whatsapp/inbound/parse'
 import { amendMessage, storeInboundMessage } from '@/lib/whatsapp/inbound/store'
-import { applyAccountUpdate, applyPreferences, keepEvent, readEvent } from '@/lib/whatsapp/inbound/sync'
+import { applyAccountUpdate, applyPreferences, keepEvent, readEvents } from '@/lib/whatsapp/inbound/sync'
 import { reactToMessage } from '@/lib/whatsapp/inbound/react'
 import { tellMessage } from '@/lib/whatsapp/inbound/tell'
 import { tick } from '@/lib/scheduler'
@@ -63,6 +63,7 @@ export async function POST(request: NextRequest) {
   let failed = false
   const reactions: (() => Promise<void>)[] = []
   const news: (() => Promise<unknown>)[] = []
+  const past = new Set<string>()
 
   for (const { entry, change } of (body.entry ?? []).flatMap((entry: any) => (entry.changes ?? []).map((change: any) => ({ entry, change })))) {
     const value = change.value ?? {}
@@ -98,8 +99,8 @@ export async function POST(request: NextRequest) {
       try {
         if (change.field === 'user_preferences') await applyPreferences(organizationId, value)
         else {
-          const id = await keepEvent(organizationId, change.field, value)
-          reactions.push(() => readEvent(id))
+          await keepEvent(organizationId, change.field, value)
+          past.add(organizationId)
         }
       } catch (e) {
         console.error(`[Webhook] ${change.field} not kept`, e)
@@ -148,7 +149,9 @@ export async function POST(request: NextRequest) {
   after(() => Promise.all(news.map((send) => send())))
   after(async () => {
     for (const react of reactions) await react().catch((e) => console.error('[Webhook] reaction failed', e))
-    await tick().catch((e) => console.error('[Webhook] scheduler failed', e))
+    // Long: the scheduler has its own minute for the rest
+    if (past.size) for (const id of past) await readEvents(id).catch((e) => console.error('[Webhook] history not read', e))
+    else await tick().catch((e) => console.error('[Webhook] scheduler failed', e))
   })
 
   // Not stored: Meta delivers again later, already stored messages are skipped by then
