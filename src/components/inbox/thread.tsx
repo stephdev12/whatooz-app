@@ -6,7 +6,7 @@ import { ArrowDown, Check, ChevronLeft, MoreHorizontal, X } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Icon } from '@/components/ui/icon'
-import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/menu'
+import { Menu, MenuItem } from '@/components/ui/menu'
 import { Skeleton } from '@/components/ui/page'
 import { formatDateTime, formatDaySeparator, formatPhone } from '@/lib/format'
 import { notify } from '@/lib/notify'
@@ -15,7 +15,8 @@ import { prepareFile } from '@/lib/upload'
 import { cn } from '@/lib/utils'
 import { Bubble } from './bubble'
 import { Composer } from './composer'
-import { displayName, isPaused, type Conversation, type Message } from './types'
+import { HolderMenu } from './holder'
+import { displayName, type Conversation, type Message } from './types'
 import type { Inbox } from './use-inbox'
 
 const RUN_MS = 5 * 60_000
@@ -33,7 +34,7 @@ export function Thread({
   onDetails: () => void
   onBack: () => void
 }) {
-  const { messages, scheduled, hasOlder, members, assistant } = inbox
+  const { messages, scheduled, hasOlder, members } = inbox
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const height = useRef(0)
@@ -107,9 +108,7 @@ export function Thread({
     }
   }
 
-  const paused = isPaused(c)
   const closed = c.status === 'closed'
-  const follower = members.find((m) => m.user_id === c.assigned_user_id)
   const status = async (next: Conversation['status']) => {
     if ((await inbox.update(c.id, { status: next })) && next === 'closed') play('success')
   }
@@ -138,27 +137,12 @@ export function Thread({
         <button type="button" onClick={onDetails} aria-expanded={detailsOpen} title="Fiche du client" className="press flex min-w-0 items-center gap-3 rounded-full py-1 pl-1 pr-3 text-left hover:bg-muted">
           <Avatar name={displayName(c)} size={38} />
           <span className="min-w-0">
-            <span className="block truncate text-[15px] font-semibold leading-tight">{c.contact_name || formatPhone(c.contact_phone)}</span>
-            <span className="block truncate text-[12.5px] text-muted-foreground">{follower ? `Suivi par ${follower.user_id === userId ? 'vous' : follower.full_name}` : formatPhone(c.contact_phone)}</span>
+            <span className="block truncate text-[15px] font-semibold leading-tight">{displayName(c)}</span>
+            {displayName(c) !== formatPhone(c.contact_phone) && <span className="block truncate text-[12.5px] tabular-nums text-muted-foreground">{formatPhone(c.contact_phone)}</span>}
           </span>
         </button>
         <div className="ml-auto flex items-center gap-1">
-          {assistant?.enabled && !closed && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={!paused}
-              title={paused ? 'L’assistant vous laisse répondre. Le relancer ?' : 'L’assistant répond à ce client. Le mettre en pause ?'}
-              onClick={() => {
-                play(paused ? 'on' : 'off')
-                void inbox.update(c.id, { assistantPaused: !paused })
-              }}
-              className={cn('press flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium max-sm:px-2.5', paused ? 'text-muted-foreground hover:bg-muted' : 'bg-accent text-accent-foreground')}
-            >
-              <Icon name="assistant" size={18} />
-              <span className="max-sm:sr-only">{paused ? 'En pause' : 'Assistant'}</span>
-            </button>
-          )}
+          <HolderMenu conversation={c} inbox={inbox} userId={userId} />
           {closed ? (
             <Button variant="secondary" size="sm" onClick={() => status('open')}>Rouvrir</Button>
           ) : (
@@ -175,17 +159,6 @@ export function Thread({
           >
             <MenuItem onClick={onDetails}><Icon name="user" /> Fiche du client</MenuItem>
             <MenuItem checked={c.status === 'pending'} onClick={() => status(c.status === 'pending' ? 'open' : 'pending')}><Icon name="hourglass" /> En attente</MenuItem>
-            {members.length > 0 && (
-              <>
-                <MenuSeparator />
-                <MenuLabel>Suivi par</MenuLabel>
-                {members.map((m) => (
-                  <MenuItem key={m.user_id} checked={m.user_id === c.assigned_user_id} onClick={() => void inbox.update(c.id, { assignedUserId: m.user_id === c.assigned_user_id ? null : m.user_id })}>
-                    <Avatar name={m.full_name || m.email} size={22} /> <span className="truncate">{m.full_name || m.email}</span>
-                  </MenuItem>
-                ))}
-              </>
-            )}
           </Menu>
         </div>
       </header>

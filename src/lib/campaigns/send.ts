@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { addressOf } from '@/lib/format'
 import { getSubscriptionState } from '@/lib/quota'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
@@ -22,7 +23,7 @@ const PARALLEL = 8
 /** Stops before the serverless limit; the scheduler resumes the remaining contacts. */
 const TIME_BUDGET_MS = 45_000
 
-const digits = (phone: string | null | undefined) => (phone ?? '').replace(/\D/g, '')
+
 
 /** Everyone targeted by a campaign, minus the people who asked not to receive campaigns. */
 export async function resolveRecipients(campaign: {
@@ -39,7 +40,7 @@ export async function resolveRecipients(campaign: {
 
   const add = (rows: Recipient[] | null) => {
     for (const c of rows ?? []) {
-      const phone = digits(c.phone)
+      const phone = addressOf(c.phone)
       if (phone && !byPhone.has(phone)) byPhone.set(phone, { id: c.id, name: c.name, phone })
     }
   }
@@ -173,7 +174,7 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
       .gte('created_at', campaign.run_started_at)
       .order('id')
       .range(from, from + PAGE - 1)
-    for (const m of (data ?? []) as any[]) done.set(digits(m.conversations.contact_phone), m.status !== 'failed')
+    for (const m of (data ?? []) as any[]) done.set(addressOf(m.conversations.contact_phone), m.status !== 'failed')
     if ((data?.length ?? 0) < PAGE) break
   }
   const recipients = everyone.filter((c) => !done.has(c.phone))

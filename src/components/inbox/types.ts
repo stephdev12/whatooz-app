@@ -1,3 +1,5 @@
+import { formatPhone } from '@/lib/format'
+
 export interface Tag {
   id: string
   name: string
@@ -26,6 +28,7 @@ export interface Conversation {
   assigned_user_id: string | null
   phone_number_id: string | null
   assistant_paused_until: string | null
+  assistant_assigned: boolean
   contact: Contact | null
 }
 export interface Message {
@@ -40,6 +43,8 @@ export interface Message {
   status: string
   error_message?: string | null
   created_at: string
+  edited_at?: string | null
+  reaction?: string | null
   sent_by?: string | null
   sender_user_id?: string | null
   reply_to_message_id?: string | null
@@ -59,6 +64,8 @@ export interface Member {
   user_id: string
   full_name: string | null
   email: string | null
+  avatar_url?: string | null
+  role?: string
 }
 export interface Line {
   phone_number_id: string
@@ -69,4 +76,4 @@ export interface Line {
 export const WINDOW_MS = 24 * 60 * 60 * 1000
 export const windowEnd = (c: Pick<Conversation, 'last_customer_message_at'>) => (c.last_customer_message_at ? Date.parse(c.last_customer_message_at) + WINDOW_MS : 0)
 export const isPaused = (c: Pick<Conversation, 'assistant_paused_until'>) => Boolean(c.assistant_paused_until && Date.parse(c.assistant_paused_until) > Date.now())
-export const displayName = (c: Pick<Conversation, 'contact_name' | 'contact_phone'>) => c.contact_name || c.contact_phone
+export const displayName = (c: Pick<Conversation, 'contact_name' | 'contact_phone'>) => (c.contact_name && c.contact_name !== c.contact_phone ? c.contact_name : formatPhone(c.contact_phone))

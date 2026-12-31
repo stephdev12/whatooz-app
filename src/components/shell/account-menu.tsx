@@ -8,6 +8,7 @@ import { Icon } from '@/components/ui/icon'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/menu'
 import { useAuth } from '@/hooks/use-auth'
 import { useOrganization } from '@/hooks/use-organization'
+import { usePermissions } from '@/hooks/use-permissions'
 import { isPlatformAdmin } from '@/lib/admin'
 
 /** Workspace on screen, with everything about the account behind it. */
@@ -16,6 +17,7 @@ export function AccountMenu({ className }: { className?: string }) {
   const { activeOrganization, organizations, setActiveOrganization } = useOrganization()
   const { resolvedTheme, setTheme } = useTheme()
   const router = useRouter()
+  const { isAdmin } = usePermissions()
   const dark = resolvedTheme === 'dark'
 
   return (
@@ -39,6 +41,19 @@ export function AccountMenu({ className }: { className?: string }) {
               <span className="truncate">{o.organization.name}</span>
             </MenuItem>
           ))}
+          <MenuSeparator />
+        </>
+      )}
+      {isAdmin && (
+        <>
+          <MenuItem onClick={() => router.push('/dashboard/team?inviter=1')}>
+            <Icon name="userPlus" size={18} />
+            Inviter un collègue
+          </MenuItem>
+          <MenuItem onClick={() => router.push('/dashboard/settings/numbers')}>
+            <Icon name="phone" size={18} />
+            Numéros WhatsApp
+          </MenuItem>
           <MenuSeparator />
         </>
       )}

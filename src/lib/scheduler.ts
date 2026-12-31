@@ -3,18 +3,21 @@ import { dispatchDueCampaigns } from '@/lib/campaigns/schedule'
 import { processDueWaits } from '@/lib/automations/runtime'
 import { sendDueScheduledMessages } from '@/lib/whatsapp/outbound'
 import { reconcilePendingPayments } from '@/lib/payments/reconcile'
+import { readWaitingEvents } from '@/lib/whatsapp/inbound/sync'
 
 /** Everything that is due: automation delays, scheduled campaigns, payments without webhook. */
 export async function runDueWork() {
-  const [workflows, payments, messages, campaigns] = await Promise.allSettled([
+  const all = await Promise.allSettled([
     processDueWaits(),
     reconcilePendingPayments(),
     sendDueScheduledMessages(),
     dispatchDueCampaigns(),
+    readWaitingEvents(),
   ])
-  for (const r of [workflows, payments, messages, campaigns]) if (r.status === 'rejected') console.error('[Scheduler]', r.reason)
+  const [workflows, payments, messages, campaigns, history] = all
+  for (const r of all) if (r.status === 'rejected') console.error('[Scheduler]', r.reason)
   const value = (r: PromiseSettledResult<unknown>) => (r.status === 'fulfilled' ? r.value : { error: true })
-  return { workflows: value(workflows), payments: value(payments), messages: value(messages), campaigns: value(campaigns) }
+  return { workflows: value(workflows), payments: value(payments), messages: value(messages), campaigns: value(campaigns), history: value(history) }
 }
 
 /**

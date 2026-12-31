@@ -13,7 +13,8 @@ import { Segmented } from '@/components/ui/segmented'
 import { formatPhone, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { preview } from './text'
-import { displayName, type Conversation, type Line, type Tag } from './types'
+import { answering, HolderMark, memberName } from './holder'
+import { displayName, type Conversation, type Line, type Member, type Tag } from './types'
 
 type View = 'all' | 'todo' | 'mine'
 interface Narrow {
@@ -22,7 +23,7 @@ interface Narrow {
   key: string
 }
 
-const Item = memo(function Item({ c, active, onOpen, animate }: { c: Conversation; active: boolean; onOpen: (id: string) => void; animate: boolean }) {
+const Item = memo(function Item({ c, holder, active, onOpen, animate }: { c: Conversation; holder?: Member | 'assistant'; active: boolean; onOpen: (id: string) => void; animate: boolean }) {
   const last = preview(c.last_message_text)
   const unread = c.unread_count > 0
   return (
@@ -33,10 +34,13 @@ const Item = memo(function Item({ c, active, onOpen, animate }: { c: Conversatio
         aria-current={active || undefined}
         className={cn('flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors duration-100', active ? 'bg-card shadow-card' : 'hover:bg-foreground/4 active:bg-foreground/7')}
       >
-        <Avatar name={displayName(c)} size={44} />
+        <span className="relative">
+          <Avatar name={displayName(c)} size={44} />
+          <HolderMark holder={holder} className={cn('absolute -bottom-0.5 -right-1 ring-2', active ? 'ring-card' : 'ring-background')} />
+        </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
-            <span className={cn('truncate text-[14.5px]', unread ? 'font-semibold' : 'font-medium')}>{c.contact_name || formatPhone(c.contact_phone)}</span>
+            <span className={cn('truncate text-[14.5px]', unread ? 'font-semibold' : 'font-medium')}>{displayName(c)}</span>
             {c.contact?.tags.slice(0, 3).map((t) => (
               <span key={t.id} title={t.name} className="size-1.5 shrink-0 -translate-y-0.5 rounded-full" style={{ background: t.color }} />
             ))}
@@ -54,11 +58,14 @@ const Item = memo(function Item({ c, active, onOpen, animate }: { c: Conversatio
 })
 
 export function ConversationList({
-  conversations, selectedId, userId, lines, onOpen, onNew, onSearch,
+  conversations, selectedId, userId, members, who, lines, onOpen, onNew, onSearch,
 }: {
   conversations: Conversation[] | null
   selectedId: string | null
   userId?: string
+  members: Member[]
+  /** Opens on the conversations of this person, or of the assistant */
+  who?: string | null
   lines: Line[]
   onOpen: (id: string) => void
   onNew: () => void
@@ -74,6 +81,19 @@ export function ConversationList({
     const wait = setTimeout(() => void onSearch(words), 250)
     return () => clearTimeout(wait)
   }, [words, onSearch])
+
+  const held = useMemo(() => {
+    const all: Narrow[] = answering(members)
+      .filter((m) => m.user_id !== userId)
+      .map((m) => ({ key: m.user_id, label: memberName(m), test: (c) => c.assigned_user_id === m.user_id }))
+    return [...all, { key: 'assistant', label: 'Assistant', test: (c: Conversation) => c.assistant_assigned }, { key: 'free', label: 'Personne', test: (c: Conversation) => !c.assigned_user_id && !c.assistant_assigned }]
+  }, [members, userId])
+  useEffect(() => {
+    if (!who || !members.length) return
+    if (who === userId) setView('mine')
+    else setNarrow(held.find((n) => n.key === who) ?? null)
+  }, [who, held, members.length, userId])
+  const faces = useMemo(() => new Map(members.map((m) => [m.user_id, m])), [members])
 
   const tags = useMemo(() => {
     const all = new Map<string, Tag>()
@@ -129,7 +149,9 @@ export function ConversationList({
               </Button>
             }
           >
-            {item({ key: 'free', label: 'Sans responsable', test: (c) => !c.assigned_user_id })}
+            <MenuLabel>Confiées à</MenuLabel>
+            {held.map((n) => item(n))}
+            <MenuSeparator />
             {item({ key: 'pending', label: 'En attente', test: (c) => c.status === 'pending' })}
             {item({ key: 'closed', label: 'Terminées', test: (c) => c.status === 'closed' })}
             {lines.length > 1 && (
@@ -171,7 +193,7 @@ export function ConversationList({
         ) : shown.length ? (
           <ul className="space-y-0.5">
             {shown.map((c) => (
-              <Item key={c.id} c={c} active={c.id === selectedId} onOpen={onOpen} animate={shown.length <= 80} />
+              <Item key={c.id} c={c} holder={c.assistant_assigned ? 'assistant' : faces.get(c.assigned_user_id ?? '')} active={c.id === selectedId} onOpen={onOpen} animate={shown.length <= 80} />
             ))}
           </ul>
         ) : words ? (

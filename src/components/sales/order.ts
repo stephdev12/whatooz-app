@@ -1,4 +1,5 @@
 import type { Tone } from '@/components/ui/icon'
+import { addressOf } from '@/lib/format'
 
 export interface OrderItem {
   id: string
@@ -28,7 +29,7 @@ export const ORDER_FIELDS = 'id, total_amount, currency, status, payment_status,
 export const phoneOf = (o: Order) => o.contacts?.phone || o.customer_phone || ''
 export const nameOf = (o: Order) => {
   const name = o.contacts?.name || o.metadata?.customer_name || ''
-  return name.replace(/\D/g, '') === phoneOf(o) ? '' : name
+  return addressOf(name) === phoneOf(o) ? '' : name
 }
 export const contentsOf = (o: Order) => {
   const [first, ...rest] = o.order_items

@@ -5,13 +5,16 @@ import { usePathname } from 'next/navigation'
 import { motion } from 'framer-motion'
 import { Icon } from '@/components/ui/icon'
 import { cn } from '@/lib/utils'
+import { usePermissions } from '@/hooks/use-permissions'
 import { AccountMenu } from './account-menu'
-import { useUnreadCount } from './live'
+import { useLines, useUnreadCount } from './live'
 import { isInSection, NAV, SECTIONS } from './nav'
 
 export function Sidebar() {
   const pathname = usePathname()
   const unread = useUnreadCount()
+  const lines = useLines()
+  const { isAdmin } = usePermissions()
 
   return (
     <aside className="hidden w-60 shrink-0 flex-col p-3 lg:flex">
@@ -44,6 +47,12 @@ export function Sidebar() {
           )
         })}
       </nav>
+      {isAdmin && (lines === 'none' || lines === 'cut') && !pathname.startsWith('/dashboard/settings/numbers') && (
+        <Link href="/dashboard/settings/numbers" className="press mt-2 flex h-11 animate-in-up items-center gap-3 rounded-xl bg-card px-3 text-[13.5px] font-medium shadow-card">
+          <Icon name={lines === 'none' ? 'phoneAdd' : 'warning'} tone={lines === 'none' ? 'green' : 'amber'} size={21} />
+          {lines === 'none' ? 'Relier WhatsApp' : 'WhatsApp à vérifier'}
+        </Link>
+      )}
     </aside>
   )
 }

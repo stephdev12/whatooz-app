@@ -1,12 +1,16 @@
+import { addressOf } from '@/lib/format'
+
 /** Turns a raw Cloud API message into what Whatooz stores and reacts to. */
 export interface InboundMessage {
   wamid: string
   type: string
   text: string
   mediaId: string | null
-  /** Customer side of the conversation (recipient for an echo). */
+  /** Customer side of the conversation (recipient for an echo): a number, or a WhatsApp id when it is hidden. */
   phone: string
-  profileName: string
+  /** Their WhatsApp id, given whether the number is hidden or not */
+  userId: string | null
+  profileName: string | null
   timestamp: string
   isEcho: boolean
   contextWamid: string | null
@@ -22,26 +26,61 @@ function flattenFields(data: unknown, prefix = ''): string[] {
   if (!data || typeof data !== 'object') return []
   return Object.entries(data).flatMap(([key, value]) => {
     if (key === 'flow_token' || key.startsWith('__')) return []
+    const files = Array.isArray(value) && value.filter((f) => f && typeof f === 'object')
+    if (files && files.length) return [`${prefix}${key} : ${files.map((f: any) => f.file_name || 'fichier').join(', ')}`]
     if (value && typeof value === 'object' && !Array.isArray(value)) return flattenFields(value, `${prefix}${key}.`)
     return [`${prefix}${key} : ${Array.isArray(value) ? value.join(', ') : value}`]
   })
 }
 
+/** What a message says, whatever its kind */
+export function contentOf(msg: any): { text: string; mediaId: string | null } {
+  const mediaId = MEDIA.includes(msg.type) ? msg[msg.type]?.id ?? null : null
+  switch (msg.type) {
+    case 'image':
+    case 'video':
+    case 'audio':
+    case 'sticker':
+      return { text: msg[msg.type]?.caption || `[${msg.type}]`, mediaId }
+    case 'document':
+      return { text: msg.document?.caption || msg.document?.filename || '[document]', mediaId }
+    case 'text':
+      return { text: msg.text?.body ?? '', mediaId }
+    case 'interactive':
+      return { text: msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || msg.interactive?.body?.text || '[Réponse interactive]', mediaId }
+    case 'button':
+      return { text: msg.button?.text || '[Bouton]', mediaId }
+    case 'location':
+      return { text: `📍 ${msg.location?.latitude}, ${msg.location?.longitude}`, mediaId }
+    case 'contacts':
+      return { text: `Contact partagé : ${msg.contacts?.map((c: any) => c.name?.formatted_name || c.phones?.[0]?.phone).filter(Boolean).join(', ') || 'sans nom'}`, mediaId }
+    case 'order':
+      return {
+        text: `Nouvelle commande : ${(msg.order?.product_items ?? []).reduce((n: number, i: any) => n + (parseInt(i.quantity) || 1), 0)} article(s)${msg.order?.text ? `\n${msg.order.text}` : ''}`,
+        mediaId,
+      }
+    case 'media_placeholder':
+      return { text: '[Fichier]', mediaId }
+    default:
+      // Polls, one-time photos and other kinds that Meta does not pass on
+      return { text: 'Message à lire dans WhatsApp', mediaId }
+  }
+}
+
 export function parseInboundMessage(msg: any, value: any, field: string): InboundMessage | null {
-  const isEcho = field === 'smb_message_echoes' || msg.message_echoes === true
-  const phone = isEcho ? msg.to || msg.from : msg.from
+  const isEcho = field === 'smb_message_echoes'
+  const userId: string | null = (isEcho ? msg.to_user_id : msg.from_user_id) ?? null
+  // They tapped "share my number": it is theirs
+  const shared = msg.type === 'contacts' && msg.contacts?.[0]?.origin === 'contact_request' ? msg.contacts[0].phones?.[0] : null
+  const phone = addressOf(shared?.wa_id || shared?.phone || (isEcho ? msg.to : msg.from)) || userId
   if (!phone || !msg.id) return null
 
-  const profileName = value.contacts?.find((c: { wa_id: string }) => c.wa_id === phone)?.profile?.name || phone
-  let text = ''
-  let mediaId: string | null = null
+  const profile = value.contacts?.find((c: any) => (userId && c.user_id === userId) || addressOf(c.wa_id) === phone)?.profile
+  let { text, mediaId } = contentOf(msg)
   let flowResponse: Record<string, unknown> | null = null
   let flowToken: string | null = null
 
-  if (MEDIA.includes(msg.type)) {
-    text = msg[msg.type]?.caption || `[${msg.type}]`
-    mediaId = msg[msg.type]?.id ?? null
-  } else if (msg.type === 'interactive' && msg.interactive?.type === 'nfm_reply') {
+  if (msg.type === 'interactive' && msg.interactive?.type === 'nfm_reply') {
     const nfm = msg.interactive.nfm_reply
     try {
       flowResponse = JSON.parse(nfm.response_json || '{}')
@@ -50,32 +89,6 @@ export function parseInboundMessage(msg: any, value: any, field: string): Inboun
     }
     flowToken = (flowResponse?.flow_token as string) || null
     text = `Formulaire rempli\n${flattenFields(flowResponse).join('\n') || nfm.body || ''}`.trim()
-  } else {
-    switch (msg.type) {
-      case 'text':
-        text = msg.text?.body ?? ''
-        break
-      case 'interactive':
-        text = msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || '[Réponse interactive]'
-        break
-      case 'button':
-        text = msg.button?.text || '[Bouton]'
-        break
-      case 'location':
-        text = `📍 ${msg.location?.latitude}, ${msg.location?.longitude}`
-        break
-      case 'contacts':
-        text = `Contact partagé : ${msg.contacts?.map((c: any) => c.name?.formatted_name).filter(Boolean).join(', ') || 'sans nom'}`
-        break
-      case 'reaction':
-        text = msg.reaction?.emoji ?? '👍'
-        break
-      case 'order':
-        text = `Nouvelle commande : ${(msg.order?.product_items ?? []).reduce((n: number, i: any) => n + (parseInt(i.quantity) || 1), 0)} article(s)${msg.order?.text ? `\n${msg.order.text}` : ''}`
-        break
-      default:
-        text = `[${msg.type}]`
-    }
   }
 
   return {
@@ -84,7 +97,8 @@ export function parseInboundMessage(msg: any, value: any, field: string): Inboun
     text,
     mediaId,
     phone,
-    profileName,
+    userId,
+    profileName: profile?.name || (profile?.username ? `@${profile.username}` : null),
     timestamp: msg.timestamp ? new Date(parseInt(msg.timestamp) * 1000).toISOString() : new Date().toISOString(),
     isEcho,
     contextWamid: msg.context?.id || null,

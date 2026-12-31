@@ -75,9 +75,10 @@ export const Bubble = memo(function Bubble({ message: m, quoted, organizationId,
   const visual = src && (type === 'image' || type === 'sticker' || type === 'video' || type === 'product')
   const emoji = !quoted && !src && isEmojiOnly(body.text)
   const text = type === 'document' && body.text === m.media_caption ? '' : body.text
+  const gone = type === 'deleted'
   const card = !src && (kindOf(type) ?? body.kind)
   const by = SENDER[m.sent_by ?? ''] ?? sender
-  const swipe = useSwipe(() => onReply(m), !m.local)
+  const swipe = useSwipe(() => onReply(m), !m.local && !gone)
   const place = type === 'location' && body.text.match(/(-?\d+\.\d+), ?(-?\d+\.\d+)/)
 
   return (
@@ -119,12 +120,12 @@ export const Bubble = memo(function Bubble({ message: m, quoted, organizationId,
               Ouvrir la carte
             </a>
           ) : text ? (
-            <p className={cn('whitespace-pre-wrap break-words', !emoji && 'px-3.5 py-2', card && 'pt-1')}>{emoji ? text : format(text)}</p>
+            <p className={cn('whitespace-pre-wrap break-words', gone && 'italic text-muted-foreground', !emoji && 'px-3.5 py-2', card && 'pt-1')}>{emoji ? text : format(text)}</p>
           ) : (
             !visual && <span className="block h-2.5" />
           )}
         </div>
-        {!m.local && (
+        {!m.local && !gone && (
           <button
             type="button"
             aria-label="Répondre à ce message"
@@ -136,6 +137,7 @@ export const Bubble = memo(function Bubble({ message: m, quoted, organizationId,
           </button>
         )}
       </div>
+      {m.reaction && <span className="relative z-10 mx-2.5 -mt-2 animate-pop rounded-full bg-card px-1.5 py-0.5 text-[13px] leading-none shadow-card">{m.reaction}</span>}
       {failed ? (
         <p className="mt-1 flex max-w-[80%] items-center gap-2 px-1.5 text-right text-[12px] text-destructive">
           <span>{m.error_message || 'Non envoyé'}</span>
@@ -149,6 +151,7 @@ export const Bubble = memo(function Bubble({ message: m, quoted, organizationId,
         last && (
           <p className="mt-1 flex items-center gap-1 px-1.5 text-[11.5px] tabular-nums text-muted-foreground">
             {mine && by && <span>{by} ·</span>}
+            {m.edited_at && !gone && <span>Modifié ·</span>}
             {formatTime(m.created_at)}
             {mine && <Ticks status={m.status} />}
           </p>

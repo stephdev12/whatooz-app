@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { api } from '@/lib/api'
+import { handled } from '@/components/shell/live'
 import { play } from '@/lib/sound'
 import { notify } from '@/lib/notify'
 import type { Conversation, Line, Member, Message, Scheduled } from './types'
@@ -33,6 +34,7 @@ export function useInbox(organizationId: string, selectedId: string | null) {
   const [hasOlder, setHasOlder] = useState(false)
   const [lines, setLines] = useState<Line[]>([])
   const [members, setMembers] = useState<Member[]>([])
+  /** `enabled`: answers everybody at this moment. `ready`: can be given a conversation. */
   const [assistant, setAssistant] = useState<{ enabled: boolean; ready: boolean } | null>(null)
   const [live, setLive] = useState(false)
   const current = useRef(selectedId)
@@ -94,7 +96,7 @@ export function useInbox(organizationId: string, selectedId: string | null) {
     void loadList()
     void supabase.from('whatsapp_config').select('phone_number_id, phone_label, display_phone_number').eq('organization_id', organizationId).then(({ data }) => setLines(data ?? []))
     void api('/api/organization/members', organizationId).then((d) => setMembers(d.members ?? [])).catch(() => {})
-    void api('/api/assistant', organizationId).then((d) => setAssistant({ enabled: Boolean(d.settings?.enabled && d.ready), ready: d.ready })).catch(() => {})
+    void api('/api/assistant', organizationId).then((d) => setAssistant({ enabled: d.answering, ready: d.ready })).catch(() => {})
   }, [loadList, supabase, organizationId])
 
   // Opening a conversation
@@ -193,16 +195,23 @@ export function useInbox(organizationId: string, selectedId: string | null) {
   )
 
   const update = useCallback(
-    async (id: string, change: { status?: Conversation['status']; assignedUserId?: string | null; contactName?: string; assistantPaused?: boolean }) => {
+    async (id: string, change: { status?: Conversation['status']; contactName?: string; holder?: string }) => {
       const before = conversations?.find((c) => c.id === id)
       patch(id, {
         ...(change.status && { status: change.status }),
-        ...(change.assignedUserId !== undefined && { assigned_user_id: change.assignedUserId }),
         ...(change.contactName && { contact_name: change.contactName }),
-        ...(change.assistantPaused !== undefined && { assistant_paused_until: change.assistantPaused ? new Date(Date.now() + 12 * 3600_000).toISOString() : null }),
+        ...(change.holder && {
+          assigned_user_id: change.holder === 'assistant' || change.holder === 'none' ? null : change.holder,
+          assistant_assigned: change.holder === 'assistant',
+          assistant_paused_until: change.holder === 'none' && assistant?.enabled ? new Date(Date.now() + 12 * 3600_000).toISOString() : null,
+        }),
       })
       try {
-        await api('/api/whatsapp/conversations/assign', organizationId, { method: 'PATCH', body: { conversationId: id, ...change, ...(change.assignedUserId === null && { assignedUserId: 'unassigned' }) } })
+        if (change.holder) {
+          handled.add(id)
+          setTimeout(() => handled.delete(id), 60_000)
+        }
+        await api('/api/whatsapp/conversations/assign', organizationId, { method: 'PATCH', body: { conversationId: id, ...change } })
         return true
       } catch (e: any) {
         if (before) patch(id, before)
@@ -210,7 +219,7 @@ export function useInbox(organizationId: string, selectedId: string | null) {
         return false
       }
     },
-    [conversations, organizationId, patch]
+    [conversations, assistant, organizationId, patch]
   )
 
   /** Shows the message at once, then replaces it with the one WhatsApp accepted. */

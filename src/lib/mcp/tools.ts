@@ -1,7 +1,9 @@
 import { saveContacts, tagContacts } from '@/lib/contacts'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { checkQuota, getSubscriptionState } from '@/lib/quota'
+import { answerIfWaiting, holderChange } from '@/lib/conversations/assign'
+import { createInvitation } from '@/lib/invitations'
+import { checkQuota, getOrganizationPlan, getSubscriptionState } from '@/lib/quota'
 import type { OrgRole } from '@/lib/auth/guard'
 import { getActivity, getSituation } from '@/lib/analytics'
 import { updateAutomation } from '@/lib/automations/service'
@@ -182,15 +184,19 @@ export const TOOLS: McpTool[] = [
       recherche: z.string().optional().describe('Nom ou numéro'),
       non_lues: z.boolean().default(false),
       statut: z.enum(['open', 'pending', 'closed']).optional(),
+      confiee_a: z.string().optional().describe('"assistant", "personne" ou un membre_id donné par apercu'),
       limite: limit,
     },
     run: async (a, c) => {
-      let q = mine('conversations', 'id, contact_name, contact_phone, status, unread_count, last_message_text, last_message_at, last_customer_message_at', c)
+      let q = mine('conversations', 'id, contact_name, contact_phone, status, unread_count, last_message_text, last_message_at, last_customer_message_at, assigned_user_id, assistant_assigned', c)
       if (a.recherche) q = q.or(`contact_name.ilike.${like(a.recherche)},contact_phone.ilike.${like(a.recherche)}`)
       if (a.non_lues) q = q.gt('unread_count', 0)
       if (a.statut) q = q.eq('status', a.statut)
+      if (a.confiee_a === 'assistant') q = q.eq('assistant_assigned', true)
+      else if (a.confiee_a === 'personne') q = q.is('assigned_user_id', null).eq('assistant_assigned', false)
+      else if (a.confiee_a) q = q.eq('assigned_user_id', a.confiee_a)
       const list = await rows(q.order('last_message_at', { ascending: false }).limit(a.limite))
-      return list.map(({ last_customer_message_at, ...r }) => ({ ...r, reponse_libre_possible: isWindowOpen(last_customer_message_at) }))
+      return list.map(({ last_customer_message_at, assigned_user_id, assistant_assigned, ...r }) => ({ ...r, confiee_a: assistant_assigned ? 'assistant' : assigned_user_id ?? 'personne', reponse_libre_possible: isWindowOpen(last_customer_message_at) }))
     },
   }),
   tool({
@@ -537,6 +543,46 @@ export const TOOLS: McpTool[] = [
     minRole: 'AGENT',
     input: { contact_ids: z.array(z.string().uuid()).min(1).max(1000), etiquette: z.string().min(1).max(40), retirer: z.boolean().default(false) },
     run: async (a, c) => ({ contacts: await tagContacts(c.organizationId, a.contact_ids, a.etiquette, !a.retirer) }),
+  }),
+  tool({
+    name: 'suivre_conversation',
+    title: 'Confier ou classer une conversation',
+    description: 'Choisit qui répond (une personne de l’équipe, l’assistant automatique ou personne) et l’état de la conversation. Confiée à l’assistant, elle reçoit sa réponse tout de suite si le client attend.',
+    scope: 'whatooz:write',
+    minRole: 'AGENT',
+    input: {
+      conversation_id: id('de la conversation'),
+      confier_a: z.union([z.enum(['assistant', 'personne']), z.string().uuid()]).optional().describe('"assistant", "personne" ou un membre_id donné par apercu'),
+      statut: z.enum(['open', 'pending', 'closed']).optional().describe('ouverte, en attente ou terminée'),
+    },
+    run: async (a, c) => {
+      if (!a.confier_a && !a.statut) throw new Error('Donnez confier_a ou statut.')
+      const change = a.confier_a ? await holderChange(c.organizationId, a.confier_a === 'personne' ? 'none' : a.confier_a) : {}
+      const { data, error } = await supabaseAdmin
+        .from('conversations')
+        .update({ ...change, ...(a.statut && { status: a.statut }), updated_at: new Date().toISOString() })
+        .eq('id', a.conversation_id)
+        .eq('organization_id', c.organizationId)
+        .select('*')
+        .maybeSingle()
+      if (error || !data) throw new Error('Conversation introuvable')
+      if (a.confier_a === 'assistant') answerIfWaiting(data)
+      return { conversation_id: data.id, statut: data.status, confiee_a: data.assistant_assigned ? 'assistant' : data.assigned_user_id ?? 'personne' }
+    },
+  }),
+  tool({
+    name: 'inviter_membre',
+    title: 'Inviter dans l’équipe',
+    description: 'Envoie une invitation par e-mail. ADMIN : tout sauf l’espace lui-même. MANAGER : messages, diffusions, automatisations, ventes. AGENT : répond aux clients. VIEWER : regarde seulement.',
+    scope: 'whatooz:write',
+    minRole: 'ADMIN',
+    destructive: true,
+    input: { email: z.string().email(), role: z.enum(['ADMIN', 'MANAGER', 'AGENT', 'VIEWER']).default('AGENT'), message: z.string().max(500).optional().describe('Un mot d’accueil') },
+    run: async (a, c) => {
+      const made = await createInvitation({ orgId: c.organizationId, actorId: c.userId, actorRole: c.role, email: a.email, role: a.role, message: a.message, maxMembers: (await getOrganizationPlan(c.organizationId)).plan.limits.users })
+      if (!made.ok) throw new Error(made.error)
+      return made.data.emailSent ? { invitee: a.email, email_envoye: true } : { invitee: a.email, email_envoye: false, lien_a_transmettre: made.data.link }
+    },
   }),
   tool({
     name: 'regler_assistant',

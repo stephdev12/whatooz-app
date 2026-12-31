@@ -1,3 +1,4 @@
+import { holderChange } from '@/lib/conversations/assign'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import {
   sendTextMessage,
@@ -583,15 +584,30 @@ export async function executeActionNode(
     }
 
     case 'assign_agent': {
-      const userId = payload.assignedUserId || payload.agentId || data.assignedUserId
-      if (userId && context.contact?.phone) {
-        await supabaseAdmin
-          .from('conversations')
-          .update({ assigned_user_id: userId, updated_at: new Date().toISOString() })
-          .eq('organization_id', context.organizationId)
-          .eq('contact_phone', context.contact.phone)
+      const holder = payload.assignedUserId || payload.agentId || data.assignedUserId
+      if (!holder || !context.contact?.phone) return { assignedUserId: null }
+      let change: Record<string, unknown>
+      try {
+        change = await holderChange(context.organizationId, holder)
+      } catch (e: any) {
+        // They left the team: the automation goes on without them
+        return { skipped: true, reason: e.message }
       }
-      return { assignedUserId: userId }
+      const query = supabaseAdmin.from('conversations').update({ ...change, updated_at: new Date().toISOString() }).eq('organization_id', context.organizationId)
+      await (context.conversationId ? query.eq('id', context.conversationId) : query.eq('contact_phone', context.contact.phone))
+      // The message that started the automation is still waiting for its answer
+      if (holder === 'assistant' && context.message?.id && context.conversationId && context.contact.id) {
+        const answer = await replyWithAssistant({
+          organizationId: context.organizationId,
+          conversationId: context.conversationId,
+          contactId: context.contact.id,
+          phoneNumberId: config.phoneNumberId,
+          customerPhone: recipientPhone,
+          messageType: 'text',
+        })
+        return { assignedUserId: holder, text: answer.sent ? answer.text : undefined }
+      }
+      return { assignedUserId: holder }
     }
 
     case 'http_request': {

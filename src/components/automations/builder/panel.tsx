@@ -372,17 +372,18 @@ function Assign({ d, p, set }: FormProps) {
   const value = p.assignedUserId || p.agentId || d.assignedUserId || ''
   if (!members) return <Skeleton className="h-24 rounded-2xl" />
   return (
-    <Line label="Personne" hint="Elle reçoit la conversation ; l’assistant se tait dès qu’elle répond.">
+    <Line label="Qui répond ?" hint={value === 'assistant' ? 'Il répond à ce client, même si les réponses automatiques sont coupées ailleurs.' : 'Cette personne est prévenue, et l’assistant lui laisse la conversation.'}>
       <Select
-        aria-label="Personne"
+        aria-label="Qui répond ?"
         value={value}
         onValueChange={(assignedUserId) => {
           const m = members.find((x) => (x.user_id ?? x.id) === assignedUserId)
-          set({ assigneeName: m?.full_name || m?.email, actionPayload: { ...p, assignedUserId, agentId: undefined } })
+          set({ assigneeName: assignedUserId === 'assistant' ? 'l’assistant' : m?.full_name || m?.email, actionPayload: { ...p, assignedUserId, agentId: undefined } })
         }}
       >
         <option value="" disabled>Choisir</option>
-        {members.map((m) => <option key={m.user_id ?? m.id} value={m.user_id ?? m.id}>{m.full_name || m.email}</option>)}
+        <option value="assistant">Assistant</option>
+        {members.filter((m) => m.role !== 'VIEWER').map((m) => <option key={m.user_id ?? m.id} value={m.user_id ?? m.id}>{m.full_name || m.email}</option>)}
       </Select>
     </Line>
   )

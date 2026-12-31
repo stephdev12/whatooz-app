@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireOrgMember } from '@/lib/auth/guard'
+import { formatPhone } from '@/lib/format'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { generateAnswer } from '@/lib/ai/assistant'
 import { readHistory } from '@/lib/ai/history'
@@ -40,7 +41,7 @@ export async function POST(request: Request) {
       settings,
       access,
       history,
-      customer: { name: conversation.contact_name || conversation.contact_phone, phone: conversation.contact_phone },
+      customer: { name: conversation.contact_name || formatPhone(conversation.contact_phone), phone: formatPhone(conversation.contact_phone) },
       dryRun: true,
     })
     await supabaseAdmin.from('ai_usage').insert({

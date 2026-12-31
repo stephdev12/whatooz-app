@@ -67,7 +67,7 @@ async function runAutomations(stored: StoredMessage, m: InboundMessage) {
       automationId: auto.id,
       organizationId,
       conversationId: stored.conversationId,
-      contact: { id: stored.contactId!, phone: m.phone, name: m.profileName },
+      contact: { id: stored.contactId, phone: stored.customer.phone, name: stored.customer.name },
       message: { id: m.wamid, text: m.text },
       flowResponse: m.flowResponse || undefined,
       order: stored.orderId ? { id: stored.orderId } : undefined,
@@ -82,7 +82,7 @@ async function runAutomations(stored: StoredMessage, m: InboundMessage) {
 
 /** What happens after a customer message is stored: resume a run, else automations, else the assistant. */
 export async function reactToMessage(stored: StoredMessage, m: InboundMessage) {
-  if (m.isEcho || !stored.contactId || m.type === 'reaction') return
+  if (m.isEcho) return
   if (optOutIntent(m.text)) return
 
   // Trial over / no paid plan: messages are stored but nothing runs
@@ -114,7 +114,7 @@ export async function reactToMessage(stored: StoredMessage, m: InboundMessage) {
       conversationId: stored.conversationId,
       contactId: stored.contactId,
       phoneNumberId: stored.phoneNumberId,
-      customerPhone: m.phone,
+      customerPhone: stored.customer.phone,
       messageType: m.type,
     })
   } catch (e) {

@@ -3,14 +3,20 @@ import { timingSafeEqual, createHash } from 'crypto'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { verifyWebhookSignature } from '@/lib/whatsapp/webhook-signature'
+import { explain } from '@/lib/whatsapp/errors'
+import { addressOf } from '@/lib/format'
+import { moveCustomer } from '@/lib/whatsapp/inbound/customer'
 import { parseInboundMessage } from '@/lib/whatsapp/inbound/parse'
-import { storeInboundMessage } from '@/lib/whatsapp/inbound/store'
+import { amendMessage, storeInboundMessage } from '@/lib/whatsapp/inbound/store'
+import { applyAccountUpdate, applyPreferences, keepEvent, readEvent } from '@/lib/whatsapp/inbound/sync'
 import { reactToMessage } from '@/lib/whatsapp/inbound/react'
 import { tick } from '@/lib/scheduler'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
+/** Events about the customers of one number */
+const NUMBER_EVENTS = ['messages', 'smb_message_echoes', 'history', 'smb_app_state_sync', 'user_preferences']
 const digest = (s: string) => createHash('sha256').update(s).digest()
 
 /** GET — Meta webhook verification (challenge). */
@@ -36,7 +42,7 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * POST — inbound messages and delivery statuses.
+ * POST — inbound messages, delivery statuses, past messages, and what changes on the account.
  * Messages are stored before answering; automations and the assistant run after the response,
  * so Meta gets its 200 quickly and does not deliver the same event again.
  */
@@ -56,13 +62,16 @@ export async function POST(request: NextRequest) {
   let failed = false
   const reactions: (() => Promise<void>)[] = []
 
-  for (const change of (body.entry ?? []).flatMap((e: any) => e.changes ?? [])) {
-    if (change.field === 'message_template_status_update') {
-      await applyTemplateStatus(change.value)
-      continue
-    }
-    if (change.field !== 'messages' && change.field !== 'smb_message_echoes') continue
+  for (const { entry, change } of (body.entry ?? []).flatMap((entry: any) => (entry.changes ?? []).map((change: any) => ({ entry, change })))) {
     const value = change.value ?? {}
+    try {
+      if (change.field === 'message_template_status_update') await applyTemplateStatus(value)
+      if (change.field === 'account_update') await applyAccountUpdate(entry.id, value)
+    } catch (e) {
+      console.error(`[Webhook] ${change.field} not applied`, e)
+      failed = true
+    }
+    if (!NUMBER_EVENTS.includes(change.field)) continue
     const phoneNumberId = value.metadata?.phone_number_id
     if (!phoneNumberId) continue
 
@@ -77,30 +86,54 @@ export async function POST(request: NextRequest) {
       failed = true
       continue
     }
-    if (!config?.organization_id) {
+    const organizationId = config?.organization_id
+    if (!organizationId) {
       console.warn(`[Webhook] event ignored: number ${phoneNumberId} is not connected`)
       continue
     }
 
-    for (const raw of value.messages ?? value.smb_message_echoes ?? value.message_echoes ?? []) {
-      const message = parseInboundMessage(raw, value, change.field)
-      if (!message) continue
+    if (change.field === 'user_preferences' || change.field === 'history' || change.field === 'smb_app_state_sync') {
       try {
-        const stored = await storeInboundMessage(config.organization_id, phoneNumberId, message)
+        if (change.field === 'user_preferences') await applyPreferences(organizationId, value)
+        else {
+          const id = await keepEvent(organizationId, change.field, value)
+          reactions.push(() => readEvent(id))
+        }
+      } catch (e) {
+        console.error(`[Webhook] ${change.field} not kept`, e)
+        failed = true
+      }
+      continue
+    }
+
+    for (const raw of value.messages ?? value.message_echoes ?? []) {
+      try {
+        if (raw.type === 'system') {
+          const { wa_id, user_id, previous_user_id } = raw.system ?? {}
+          await moveCustomer(organizationId, { oldPhone: addressOf(raw.from), oldUserId: previous_user_id, phone: addressOf(wa_id), userId: user_id })
+          continue
+        }
+        if (raw.type === 'edit' || raw.type === 'revoke' || raw.type === 'reaction') {
+          await amendMessage(organizationId, raw)
+          continue
+        }
+        const message = parseInboundMessage(raw, value, change.field)
+        const stored = message && (await storeInboundMessage(organizationId, phoneNumberId, message))
         if (stored) reactions.push(() => reactToMessage(stored, message))
       } catch (e) {
-        console.error(`[Webhook] message ${message.wamid} not stored`, e)
+        console.error(`[Webhook] message ${raw.id} not stored`, e)
         failed = true
       }
     }
 
     for (const status of value.statuses ?? []) {
       if (!status.id || !status.status) continue
+      const reason = status.errors?.[0]
       const { error: statusError } = await supabaseAdmin.rpc('apply_message_status', {
         p_phone_number_id: phoneNumberId,
         p_wamid: status.id,
-        p_status: status.status,
-        p_error: status.errors?.[0] ? `${status.errors[0].code}: ${status.errors[0].title}` : null,
+        p_status: status.status === 'played' ? 'read' : status.status,
+        p_error: reason ? explain(reason.code, reason.error_data?.details || reason.title) : null,
       })
       if (statusError) console.error(`[Webhook] status of ${status.id} not saved`, statusError.message)
     }

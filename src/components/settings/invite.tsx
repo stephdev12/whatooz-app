@@ -6,6 +6,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Icon } from '@/components/ui/icon'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
 import { notify } from '@/lib/notify'
 import { cn } from '@/lib/utils'
@@ -38,19 +39,21 @@ export function RolePicker({ me, value, onChange }: { me: Role; value: Role; onC
 export function InviteDialog({ open, onOpenChange, me, organizationId, onDone }: { open: boolean; onOpenChange: (open: boolean) => void; me: Role; organizationId: string; onDone: () => void }) {
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<Role>('AGENT')
+  const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [link, setLink] = useState<string | null>(null)
   useEffect(() => {
     if (!open) return
     setEmail('')
     setRole('AGENT')
+    setMessage('')
     setLink(null)
   }, [open])
 
   const send = async () => {
     setBusy(true)
     try {
-      const r = await api('/api/organization/invitations', organizationId, { body: { email: email.trim(), role } })
+      const r = await api('/api/organization/invitations', organizationId, { body: { email: email.trim(), role, message: message.trim() || undefined } })
       onDone()
       if (r.emailSent) {
         play('send')
@@ -77,6 +80,7 @@ export function InviteDialog({ open, onOpenChange, me, organizationId, onDone }:
         <form id="invite" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void send() }}>
           <Field label="E-mail"><Input autoFocus type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="prenom@entreprise.com" /></Field>
           <RolePicker me={me} value={role} onChange={setRole} />
+          <Field label="Un mot pour l’accueillir (facultatif)"><Textarea rows={2} maxLength={500} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Bienvenue ! Tu réponds aux clients du matin." /></Field>
         </form>
       )}
     </Dialog>

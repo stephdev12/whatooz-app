@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server'
 import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { decrypt } from '@/lib/whatsapp/encryption'
-import { NUMBER_FIELDS } from '@/lib/whatsapp/link-number'
+import { decrypt, encrypt } from '@/lib/whatsapp/encryption'
+import { activate, LinkError, NUMBER_FIELDS } from '@/lib/whatsapp/link-number'
 import { subscribeWabaToApp, verifyPhoneNumber } from '@/lib/whatsapp/meta-api'
 
 export const dynamic = 'force-dynamic'
@@ -19,20 +19,24 @@ async function open(request: Request, params: Params['params']) {
 const update = (id: string, patch: Record<string, unknown>) =>
   supabaseAdmin.from('whatsapp_config').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id).select(NUMBER_FIELDS).single()
 
-/** POST — checks the link with Meta: name, quality, and that messages reach us */
+/** POST — checks the link with Meta: name, quality, open to sending ({ pin } when it asks for its code), and that messages reach us */
 export async function POST(request: Request, { params }: Params) {
   const o = await open(request, params)
   if ('response' in o) return o.response
+  const body = await request.json().catch(() => null)
+  const given = typeof body?.pin === 'string' && /^\d{6}$/.test(body.pin) ? (body.pin as string) : undefined
   try {
     const accessToken = decrypt(o.number.access_token_encrypted)
     const phone = await verifyPhoneNumber({ phoneNumberId: o.number.phone_number_id, accessToken })
     await subscribeWabaToApp({ wabaId: o.number.waba_id, accessToken })
-    const { data, error } = await update(o.number.id, { display_phone_number: phone.display_phone_number, verified_name: phone.verified_name ?? null, quality_rating: phone.quality_rating ?? null, connected: true })
+    const pin = await activate(phone, accessToken, given ?? (o.number.two_step_pin_encrypted ? decrypt(o.number.two_step_pin_encrypted) : undefined))
+    const { data, error } = await update(o.number.id, { ...(pin && { two_step_pin_encrypted: encrypt(pin) }), coexists: Boolean(phone.is_on_biz_app), disconnect_reason: null, display_phone_number: phone.display_phone_number, verified_name: phone.verified_name ?? null, quality_rating: phone.quality_rating ?? null, connected: true })
     if (error) throw error
     return NextResponse.json({ number: data })
   } catch (e: any) {
     console.error('[Numbers]', e)
     await update(o.number.id, { connected: false })
+    if (e instanceof LinkError) return NextResponse.json({ error: e.message, needsPin: e.needsPin }, { status: 409 })
     return NextResponse.json({ error: 'Meta ne répond plus pour ce numéro. Reliez-le de nouveau.' }, { status: 502 })
   }
 }

@@ -11,7 +11,7 @@ import { Icon } from '@/components/ui/icon'
 import { Chip } from '@/components/ui/page'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
-import { formatDateTime, formatDay, formatMoney, formatPhone } from '@/lib/format'
+import { formatDateTime, formatDay, formatMoney, formatPhone, isUserId } from '@/lib/format'
 import { notify } from '@/lib/notify'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -44,7 +44,7 @@ const Block = ({ title, action, children }: { title: string; action?: React.Reac
 
 /** Who this customer is: labels, orders, notes. Used in the inbox and in contacts. */
 export function ContactPanel({
-  organizationId, contact, phone, name, onRename, onChanged, onDeleted,
+  organizationId, contact, phone, name, onRename, onChanged, onDeleted, onAskNumber,
 }: {
   organizationId: string
   contact: Contact | null
@@ -53,6 +53,8 @@ export function ContactPanel({
   onRename: (name: string) => Promise<unknown>
   onChanged: () => void
   onDeleted: () => void
+  /** The customer hides their number: asks them for it */
+  onAskNumber?: () => Promise<unknown>
 }) {
   const supabase = useMemo(() => createClient(), [])
   const [draft, setDraft] = useState(name ?? '')
@@ -66,6 +68,7 @@ export function ContactPanel({
   const [optOut, setOptOut] = useState(Boolean(contact?.marketing_opt_out))
   const [deleting, setDeleting] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [asked, setAsked] = useState(false)
   const id = contact?.id
 
   useEffect(() => setDraft(name ?? ''), [name])
@@ -152,16 +155,36 @@ export function ContactPanel({
           onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           className="mt-3 w-full rounded-lg bg-transparent py-0.5 text-center font-heading text-[18px] font-semibold tracking-tight outline-none transition-colors hover:bg-muted focus:bg-muted"
         />
-        <button
-          type="button"
-          onClick={() => {
-            void navigator.clipboard.writeText(`+${phone}`)
-            notify.info('Numéro copié')
-          }}
-          className="press mt-0.5 flex items-center gap-1.5 rounded-full px-2 py-1 text-[13.5px] tabular-nums text-muted-foreground hover:text-foreground"
-        >
-          {formatPhone(phone)} <Icon name="copy" size={14} />
-        </button>
+        {isUserId(phone) ? (
+          <>
+            <p className="mt-0.5 px-2 py-1 text-[13.5px] text-muted-foreground">Numéro masqué</p>
+            {onAskNumber && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="mt-2"
+                disabled={asked}
+                onClick={() => {
+                  setAsked(true)
+                  void onAskNumber()
+                }}
+              >
+                {asked ? 'Demande envoyée' : 'Demander son numéro'}
+              </Button>
+            )}
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard.writeText(`+${phone}`)
+              notify.info('Numéro copié')
+            }}
+            className="press mt-0.5 flex items-center gap-1.5 rounded-full px-2 py-1 text-[13.5px] tabular-nums text-muted-foreground hover:text-foreground"
+          >
+            {formatPhone(phone)} <Icon name="copy" size={14} />
+          </button>
+        )}
       </div>
 
       {contact && (

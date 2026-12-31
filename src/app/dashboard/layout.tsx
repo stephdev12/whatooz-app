@@ -32,7 +32,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   if (!activeOrganization) return <OnboardingFlow />
 
   // Editors use the whole screen
-  const fullScreen = /^\/dashboard\/(automations\/builder|flows|campaigns|templates)\/./.test(pathname)
+  const fullScreen = /^\/dashboard\/((automations\/builder|flows|campaigns|templates)\/.|welcome)/.test(pathname)
   // An open conversation takes the whole phone, tab bar included
   const inbox = pathname === '/dashboard/inbox'
 

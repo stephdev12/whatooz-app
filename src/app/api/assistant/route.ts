@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { encrypt } from '@/lib/whatsapp/encryption'
-import { getAssistantSettings, includedProvider, resolveModelAccess } from '@/lib/ai/settings'
+import { getAssistantSettings, includedProvider, isOutsideHours, resolveModelAccess } from '@/lib/ai/settings'
 import { isValidTimezone } from '@/lib/campaigns/schedule'
 
 export const dynamic = 'force-dynamic'
@@ -45,9 +45,12 @@ async function describe(organizationId: string) {
       .limit(1000),
   ])
   const { api_key_encrypted, organization_id: _org, ...visible } = s ?? ({} as any)
+  const ready = s ? Boolean(resolveModelAccess(s)) : false
   return {
     settings: s ? { ...visible, has_key: Boolean(api_key_encrypted) } : null,
-    ready: s ? Boolean(resolveModelAccess(s)) : false,
+    ready,
+    /** Answers new messages at this moment */
+    answering: Boolean(s?.enabled && ready && (s.active_when === 'always' || isOutsideHours(s))),
     included: Boolean(includedProvider()),
     stats: { replies: replies ?? 0, handled_by_team: handoffs?.length ?? 0 },
   }

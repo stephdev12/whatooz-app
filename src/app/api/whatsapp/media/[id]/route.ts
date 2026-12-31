@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { requireOrgMember } from '@/lib/auth/guard'
+import { META_API_BASE } from '@/lib/whatsapp/config'
 import { decrypt } from '@/lib/whatsapp/encryption'
 
 export const dynamic = 'force-dynamic'
@@ -37,7 +38,7 @@ export async function GET(
     const accessToken = decrypt(config.access_token_encrypted)
 
     // 1. Get media URL
-    const mediaRes = await fetch(`https://graph.facebook.com/v19.0/${id}`, {
+    const mediaRes = await fetch(`${META_API_BASE}/${id}`, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },

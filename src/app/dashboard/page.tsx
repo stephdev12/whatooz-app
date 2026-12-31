@@ -44,6 +44,7 @@ export default function HomePage() {
   const s = data?.situation
   const steps = data && [
     { done: data.setup.number, title: 'Relier votre numéro WhatsApp', href: '/dashboard/settings/numbers', icon: 'phoneAdd' as const, tone: 'green' as const },
+    { done: data.setup.team, title: 'Inviter votre équipe', href: '/dashboard/team?inviter=1', icon: 'userPlus' as const, tone: 'sky' as const },
     { done: data.setup.automation, title: 'Créer une première automatisation', href: '/dashboard/automations', icon: 'automation' as const, tone: 'amber' as const },
     { done: data.setup.ai, title: 'Connecter votre IA à Whatooz', href: '/dashboard/assistant/connections', icon: 'connect' as const, tone: 'violet' as const },
   ]

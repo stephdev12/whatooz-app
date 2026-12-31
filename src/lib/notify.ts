@@ -11,7 +11,7 @@ export const notify = {
     play('error')
     toast.error(message, { description })
   },
-  info(message: string, description?: string) {
-    toast(message, { description })
+  info(message: string, description?: string, action?: { label: string; onClick: () => void }) {
+    toast(message, { description, action })
   },
 }

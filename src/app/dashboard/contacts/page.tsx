@@ -23,7 +23,7 @@ import { useOrganization } from '@/hooks/use-organization'
 import { usePermissions } from '@/hooks/use-permissions'
 import { api } from '@/lib/api'
 import { downloadCsv } from '@/lib/csv'
-import { formatDay, formatNumber, formatPhone, plural } from '@/lib/format'
+import { addressOf, formatDay, formatNumber, formatPhone, plural } from '@/lib/format'
 import { notify } from '@/lib/notify'
 import { countryCode } from '@/lib/phone'
 import { play } from '@/lib/sound'
@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils'
 const PAGE = 50
 const FIELDS = 'id, name, phone, email, created_at, marketing_opt_out, contact_tags(tags(id, name, color))'
 const toContact = ({ contact_tags, ...c }: any): Contact => ({ ...c, tags: (contact_tags ?? []).map((t: any) => t.tags).filter(Boolean) })
-const isNamed = (c: Contact) => Boolean(c.name && c.name.replace(/\D/g, '') !== c.phone)
+const isNamed = (c: Contact) => Boolean(c.name && addressOf(c.name) !== c.phone)
 
 export default function ContactsPage() {
   const router = useRouter()

@@ -25,6 +25,8 @@ ALTER TABLE assistant_settings ENABLE ROW LEVEL SECURITY; -- served by /api/assi
 
 -- The assistant stays silent in a conversation until this date (a human took over)
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS assistant_paused_until TIMESTAMPTZ;
+-- Given to the assistant by name: it answers there even when automatic replies are off
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS assistant_assigned BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS sent_by TEXT; -- assistant | automation | campaign | mcp | null (human)
 
 -- 2. AI CONNECTIONS -------------------------------------------------------------

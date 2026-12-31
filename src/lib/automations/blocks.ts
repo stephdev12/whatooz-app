@@ -179,7 +179,7 @@ export const BLOCKS: Block[] = [
     missing: (d) => !(payload(d).tagName || d.tagName)?.trim() && 'Choisissez une étiquette',
   },
   {
-    key: 'organize:assign', type: 'actionNode', sub: 'assign_agent', label: 'Confier à l’équipe', hint: 'Une personne prend le relais', icon: 'userCheck', tone: 'sky', group: 'organize', words: 'conseiller agent humain',
+    key: 'organize:assign', type: 'actionNode', sub: 'assign_agent', label: 'Confier la conversation', hint: 'À une personne ou à l’assistant', icon: 'userCheck', tone: 'sky', group: 'organize', words: 'conseiller agent humain équipe assistant ia',
     make: () => action('assign_agent', { assignedUserId: '' }),
     summary: (d) => d.assigneeName || '',
     missing: (d) => !(payload(d).assignedUserId || payload(d).agentId || d.assignedUserId) && 'Choisissez une personne',

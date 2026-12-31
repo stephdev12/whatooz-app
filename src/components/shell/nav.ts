@@ -57,6 +57,7 @@ export const SECTIONS = {
       { value: 'connections', label: 'Mon IA', href: '/dashboard/assistant/connections' },
     ],
   },
+  team: { label: 'Équipe', href: '/dashboard/team', icon: 'team', tone: 'sky' },
   settings: { label: 'Réglages', href: '/dashboard/settings', icon: 'settings', tone: 'gray' },
 } as const satisfies Record<string, Section>
 
@@ -65,7 +66,6 @@ export const MOBILE_NAV: Section[] = [SECTIONS.home, SECTIONS.inbox, SECTIONS.au
 
 export function isInSection(section: Section, pathname: string) {
   if (section.href === '/dashboard') return pathname === '/dashboard'
-  const roots = section.tabs?.map((t) => t.href) ?? [section.href]
-  if (section.href === '/dashboard/settings') roots.push('/dashboard/team')
+  const roots: string[] = section.tabs?.map((t) => t.href) ?? [section.href]
   return roots.some((r) => pathname === r || pathname.startsWith(`${r}/`))
 }

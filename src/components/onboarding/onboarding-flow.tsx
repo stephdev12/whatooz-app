@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/segmented'
@@ -19,6 +20,7 @@ export function OnboardingFlow() {
   const [error, setError] = useState<string | null>(null)
   const { refreshOrganizations } = useOrganization()
   const { signOut } = useAuth()
+  const router = useRouter()
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -34,6 +36,7 @@ export function OnboardingFlow() {
         const slug = `${base || 'boutique'}-${crypto.randomUUID().slice(0, 6)}`
         const { error } = await createClient().rpc('create_organization', { org_name: text, org_slug: slug })
         if (error) throw new Error('Création impossible. Réessayez.')
+        router.replace('/dashboard/welcome')
       }
       play('success')
       await refreshOrganizations()

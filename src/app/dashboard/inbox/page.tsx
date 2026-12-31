@@ -14,6 +14,8 @@ import { useAuth } from '@/hooks/use-auth'
 import { useMedia } from '@/hooks/use-media'
 import { useOrganization } from '@/hooks/use-organization'
 import { createClient } from '@/lib/supabase/client'
+import { addressOf, isUserId } from '@/lib/format'
+import { ASK_NUMBER } from '@/lib/whatsapp/texts'
 import { cn } from '@/lib/utils'
 
 const PATH = '/dashboard/inbox'
@@ -44,7 +46,7 @@ function Inbox({ organizationId }: { organizationId: string }) {
       .from('conversations')
       .select('id')
       .eq('organization_id', organizationId)
-      .eq('contact_phone', to.replace(/\D/g, ''))
+      .eq('contact_phone', addressOf(to))
       .order('last_message_at', { ascending: false })
       .limit(1)
       .then(({ data }) => {
@@ -66,6 +68,7 @@ function Inbox({ organizationId }: { organizationId: string }) {
       name={open.contact_name}
       onRename={(contactName) => inbox.update(open.id, { contactName })}
       onChanged={() => void inbox.refreshOpen()}
+      onAskNumber={isUserId(open.contact_phone) ? () => inbox.send(open, { type: 'contact_request' }, { text: ASK_NUMBER }) : undefined}
       onDeleted={() => {
         setDetails(false)
         go(null)
@@ -77,7 +80,7 @@ function Inbox({ organizationId }: { organizationId: string }) {
   return (
     <div className="flex h-full min-h-0">
       <div className={cn('w-full shrink-0 lg:w-[336px]', selected && 'max-lg:hidden')}>
-        <ConversationList conversations={inbox.conversations} selectedId={selected} userId={user?.id} lines={inbox.lines} onOpen={go} onNew={() => setComposing(true)} onSearch={inbox.search} />
+        <ConversationList conversations={inbox.conversations} selectedId={selected} userId={user?.id} members={inbox.members} who={params.get('who')} lines={inbox.lines} onOpen={go} onNew={() => setComposing(true)} onSearch={inbox.search} />
       </div>
       <div className={cn('flex min-w-0 flex-1 bg-card lg:my-3 lg:mr-3 lg:rounded-3xl lg:shadow-card', !selected && 'max-lg:hidden', selected && 'max-lg:fixed max-lg:inset-0 max-lg:z-[45]')}>
         {open ? (

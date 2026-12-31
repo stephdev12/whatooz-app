@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { addressOf } from '@/lib/format'
 import { getSubscriptionState } from '@/lib/quota'
 import { HUMAN_TAKEOVER_MS } from '@/lib/ai/settings'
 import { resolveTemplate } from '@/lib/campaigns/send'
@@ -10,7 +11,8 @@ import { buildTemplateComponents, missingFields, renderTemplate, type Filling } 
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { recordOutbound } from '@/lib/whatsapp/outbound'
-import { sendFlowMessage, sendMediaMessage, sendProductMessage, sendTemplateMessage, sendTextMessage } from '@/lib/whatsapp/meta-api'
+import { ASK_NUMBER } from '@/lib/whatsapp/texts'
+import { sendContactRequest, sendFlowMessage, sendMediaMessage, sendProductMessage, sendTemplateMessage, sendTextMessage } from '@/lib/whatsapp/meta-api'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,7 +20,7 @@ const Body = z
   .object({
     /** An existing conversation, or the number to write to */
     conversationId: z.string().uuid().nullish(),
-    to: z.string().transform((v) => v.replace(/\D/g, '')).nullish(),
+    to: z.string().transform(addressOf).nullish(),
     phoneNumberId: z.string().max(40).nullish(),
     replyToMessageId: z.string().uuid().nullish(),
   })
@@ -35,6 +37,7 @@ const Body = z
         caption: z.string().trim().max(1024).optional(),
         filename: z.string().max(240).optional(),
       }),
+      z.object({ type: z.literal('contact_request') }),
       z.object({ type: z.literal('product'), productId: z.string().uuid(), text: z.string().max(1024).optional() }),
     ])
   )
@@ -93,6 +96,10 @@ export async function POST(request: Request) {
       case 'text':
         text = body.text
         sent = await sendTextMessage({ ...common, text })
+        break
+      case 'contact_request':
+        text = ASK_NUMBER
+        sent = await sendContactRequest({ phoneNumberId, accessToken, to, bodyText: text })
         break
       case 'template': {
         const template = await resolveTemplate(organizationId, { templateName: body.templateName, templateLanguage: body.languageCode }, config.waba_id, accessToken)

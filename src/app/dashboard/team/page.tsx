@@ -1,10 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
+import Link from 'next/link'
 import { MoreHorizontal } from 'lucide-react'
 import { grantable, InviteDialog, RolePicker, ROLES, type Role } from '@/components/settings/invite'
 import { Avatar } from '@/components/ui/avatar'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Confirm, Dialog } from '@/components/ui/dialog'
 import { Icon } from '@/components/ui/icon'
 import { Menu, MenuItem } from '@/components/ui/menu'
@@ -16,6 +18,7 @@ import { api } from '@/lib/api'
 import { formatDay } from '@/lib/format'
 import { notify } from '@/lib/notify'
 import { play } from '@/lib/sound'
+import { createClient } from '@/lib/supabase/client'
 
 interface Member {
   user_id: string
@@ -31,9 +34,21 @@ interface Invitation {
   expires_at: string
   expired: boolean
 }
+interface Work {
+  people: Record<string, number>
+  assistant: number
+}
 const RANK: Role[] = ['OWNER', 'ADMIN', 'MANAGER', 'AGENT', 'VIEWER']
 
 export default function TeamPage() {
+  return (
+    <Suspense>
+      <Team />
+    </Suspense>
+  )
+}
+
+function Team() {
   const { user } = useAuth()
   const { activeOrganization } = useOrganization()
   const { isAdmin, role } = usePermissions()
@@ -47,6 +62,8 @@ export default function TeamPage() {
   const [editing, setEditing] = useState<(Member & { next: Role }) | null>(null)
   const [asking, setAsking] = useState<{ member: Member } | { code: true } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [work, setWork] = useState<Work>({ people: {}, assistant: 0 })
+  const [helper, setHelper] = useState<{ ready: boolean; answering: boolean; settings: { enabled: boolean } | null } | null>(null)
 
   const load = useCallback(async () => {
     if (!id) return
@@ -65,6 +82,29 @@ export default function TeamPage() {
     }
   }, [id, isAdmin])
   useEffect(() => void load(), [load])
+  // A link elsewhere in the app opens the invitation
+  const wanted = useSearchParams().has('inviter')
+  useEffect(() => {
+    if (!wanted || !isAdmin) return
+    window.history.replaceState(null, '', location.pathname)
+    setInviting(true)
+  }, [wanted, isAdmin])
+  useEffect(() => {
+    if (!id) return
+    void api('/api/assistant', id).then(setHelper).catch(() => {})
+    void createClient()
+      .from('conversations')
+      .select('assigned_user_id, assistant_assigned')
+      .eq('organization_id', id)
+      .neq('status', 'closed')
+      .or('assigned_user_id.not.is.null,assistant_assigned.is.true')
+      .limit(1000)
+      .then(({ data }) => {
+        const people: Work['people'] = {}
+        for (const c of data ?? []) if (c.assigned_user_id) people[c.assigned_user_id] = (people[c.assigned_user_id] ?? 0) + 1
+        setWork({ people, assistant: (data ?? []).filter((c) => c.assistant_assigned).length })
+      })
+  }, [id])
 
   const run = async (job: () => Promise<unknown>, sound: 'success' | 'off' = 'success') => {
     setBusy(true)
@@ -89,8 +129,15 @@ export default function TeamPage() {
       notify.info('Nouveau lien copié', 'L’e-mail n’est pas parti : envoyez ce lien vous-même.')
     })
 
+  /** Conversations in their hands, one tap away */
+  const handling = (who: string, count: number) =>
+    count > 0 && (
+      <Link href={`/dashboard/inbox?who=${who}`} title="Voir ses conversations" className="press flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-secondary px-2.5 text-[12.5px] font-medium tabular-nums">
+        <Icon name="inbox" size={15} /> {count}
+      </Link>
+    )
   return (
-    <Page title="Équipe" back="/dashboard/settings" width="narrow" actions={isAdmin && members && <Button onClick={() => setInviting(true)}>Inviter</Button>}>
+    <Page title="Équipe" width="narrow" actions={isAdmin && members && <Button onClick={() => setInviting(true)}>Inviter</Button>}>
       {failed ? (
         <Empty icon="warning" title="Équipe indisponible" action={<Button onClick={() => void load()}>Réessayer</Button>} />
       ) : !members ? (
@@ -106,9 +153,9 @@ export default function TeamPage() {
                   <Avatar name={nameOf(m)} src={m.avatar_url} size={42} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[14.5px] font-medium">{nameOf(m)}{mine && <span className="font-normal text-muted-foreground"> (vous)</span>}</span>
-                    <span className="block truncate text-[13px] text-muted-foreground">{m.email}</span>
+                    <span className="block truncate text-[13px] text-muted-foreground">{ROLES[m.role].title}<span className="max-sm:hidden"> · {m.email}</span></span>
                   </span>
-                  <span className="shrink-0 text-[13px] text-muted-foreground">{ROLES[m.role].title}</span>
+                  {handling(m.user_id, work.people[m.user_id] ?? 0)}
                   {free && (
                     <Menu trigger={<Button variant="ghost" size="icon-sm" aria-label={`Options de ${nameOf(m)}`} className="-mr-1.5"><MoreHorizontal className="size-5" /></Button>}>
                       <MenuItem onClick={() => setEditing({ ...m, next: m.role })}><Icon name="shield" size={18} />Changer le rôle</MenuItem>
@@ -118,6 +165,15 @@ export default function TeamPage() {
                 </div>
               )
             })}
+            <div className="flex min-h-[68px] items-center gap-3.5 px-4 py-2.5">
+              <span className="flex size-[42px] shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground"><Icon name="assistant" size={25} /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14.5px] font-medium">Assistant</span>
+                <span className="block truncate text-[13px] text-muted-foreground">{!helper ? 'Répond à votre place' : !helper.ready ? 'Pas encore réglé' : helper.answering ? 'Répond aux nouveaux messages' : helper.settings?.enabled ? 'Répond après la fermeture' : 'Répond quand on lui confie une conversation'}</span>
+              </span>
+              {handling('assistant', work.assistant)}
+              {isAdmin && <Link href="/dashboard/assistant" className={buttonClass('ghost', 'sm')}>{helper && !helper.ready ? 'Régler' : 'Ouvrir'}</Link>}
+            </div>
           </List>
           {invitations.length > 0 && (
             <List title="Invitations en attente">

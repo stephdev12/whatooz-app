@@ -5,7 +5,9 @@
  * that plagued positional signatures.
  */
 
+import { isUserId } from '@/lib/format'
 import { META_API_BASE } from './config'
+import { explain, MetaError } from './errors'
 
 // ============================================================
 // Error handling
@@ -29,6 +31,7 @@ export async function throwMetaError(
   fallback: string
 ): Promise<never> {
   let message = fallback
+  let code: number | undefined
   try {
     const data = (await response.json()) as MetaErrorResponse
     console.error(`[Meta API Error HTTP ${response.status}]`, JSON.stringify(data, null, 2))
@@ -38,12 +41,14 @@ export async function throwMetaError(
       if (data.error.error_user_title) parts.push(`(${data.error.error_user_title})`)
       if (data.error.error_user_msg) parts.push(data.error.error_user_msg)
       if (data.error.error_data?.details) parts.push(`Détails: ${data.error.error_data.details}`)
+      code = data.error.code
       if (parts.length > 0) message = parts.join(' — ')
+      message = explain(code) ?? explain(data.error.error_subcode) ?? message
     }
   } catch (err) {
     console.error('[Meta API Error could not be parsed as JSON]', err)
   }
-  throw new Error(message)
+  throw new MetaError(message, code)
 }
 
 // ============================================================
@@ -55,6 +60,10 @@ export interface MetaPhoneInfo {
   display_phone_number: string
   verified_name?: string
   quality_rating?: string
+  /** The number also lives in the WhatsApp Business app of a phone */
+  is_on_biz_app?: boolean
+  /** CLOUD_API once the number can send from here */
+  platform_type?: string
 }
 
 export async function verifyPhoneNumber(args: {
@@ -62,7 +71,7 @@ export async function verifyPhoneNumber(args: {
   accessToken: string
 }): Promise<MetaPhoneInfo> {
   const { phoneNumberId, accessToken } = args
-  const url = `${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,verified_name,quality_rating`
+  const url = `${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,verified_name,quality_rating,is_on_biz_app,platform_type`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
@@ -75,6 +84,9 @@ export async function verifyPhoneNumber(args: {
 // ============================================================
 // Send text message
 // ============================================================
+
+/** A person is reached by number, or by the id Meta gives when they hide it behind a username. */
+const recipientOf = (to: string) => (isUserId(to) ? { recipient: to } : { to })
 
 export interface MetaSendResult {
   messageId: string
@@ -98,7 +110,7 @@ export async function sendTextMessage(args: {
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...recipientOf(to),
       ...(contextMessageId ? { context: { message_id: contextMessageId } } : {}),
       type: 'text',
       text: { preview_url: true, body: text },
@@ -199,7 +211,7 @@ export async function sendTemplateMessage(args: {
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...recipientOf(to),
       type: 'template',
       template,
     }),
@@ -244,7 +256,7 @@ export async function sendMediaMessage(args: {
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...recipientOf(to),
       ...(contextMessageId ? { context: { message_id: contextMessageId } } : {}),
       type: mediaKind,
       [mediaKind]: mediaPayload,
@@ -556,31 +568,13 @@ export async function markAsRead(args: {
   })
 }
 
-export async function markAsTyping(args: {
-  phoneNumberId: string
-  accessToken: string
-  to: string
-}): Promise<void> {
-  const { phoneNumberId, accessToken, to } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
-  await fetch(url, {
+/** Shows "typing…" to the customer, for 25 seconds at most, and marks their message as read. */
+export async function markAsTyping(args: { phoneNumberId: string; accessToken: string; messageId: string }): Promise<void> {
+  await fetch(`${META_API_BASE}/${args.phoneNumberId}/messages`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      messaging_product: 'whatsapp',
-      recipient_type: 'individual',
-      to: to,
-      type: 'action',
-      action: {
-        name: 'typing_on',
-      },
-    }),
-  }).catch((err) => {
-    console.error('[Meta API] Failed to send typing_on action:', err);
-  });
+    headers: { Authorization: `Bearer ${args.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: args.messageId, typing_indicator: { type: 'text' } }),
+  })
 }
 
 // ============================================================
@@ -666,7 +660,7 @@ export async function getWabaPhoneNumbers(args: {
   accessToken: string
 }): Promise<MetaPhoneInfo[]> {
   const { wabaId, accessToken } = args
-  const url = `${META_API_BASE}/${wabaId}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating`
+  const url = `${META_API_BASE}/${wabaId}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating,is_on_biz_app,platform_type`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
@@ -677,46 +671,36 @@ export async function getWabaPhoneNumbers(args: {
   return json.data || []
 }
 
-/**
- * Subscribe Whatooz App to WhatsApp Business Account webhooks (subscribed_apps edge).
- * Mandatory for Meta to forward inbound messages and status updates.
- */
-export async function subscribeWabaToApp(args: {
-  wabaId: string
-  accessToken: string
-}): Promise<{ success: boolean }> {
-  const { wabaId, accessToken } = args
-  const url = `${META_API_BASE}/${wabaId}/subscribed_apps`
-  const response = await fetch(url, {
+/** Lets Meta forward the messages of an account to us. The events themselves are chosen in the app settings. */
+export async function subscribeWabaToApp(args: { wabaId: string; accessToken: string }): Promise<void> {
+  const response = await fetch(`${META_API_BASE}/${args.wabaId}/subscribed_apps`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    // Explicitly subscribe to smb_message_echoes so messages sent from
-    // the native WhatsApp Business app are echoed back to our webhook.
-    body: 'subscribed_fields=messages,smb_message_echoes',
+    headers: { Authorization: `Bearer ${args.accessToken}` },
   })
-  if (!response.ok) {
-    await throwMetaError(response, `Souscription de la WABA ${wabaId} aux webhooks a échoué: ${response.status}`)
-  }
-  return response.json()
+  if (!response.ok) await throwMetaError(response, 'Meta refuse de nous transmettre les messages de ce compte')
+}
+
+/** Opens a number to sending. The PIN becomes its two-step code, or must be the one it already has. */
+export async function registerNumber(args: { phoneNumberId: string; accessToken: string; pin: string }): Promise<void> {
+  const response = await fetch(`${META_API_BASE}/${args.phoneNumberId}/register`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${args.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', pin: args.pin }),
+  })
+  if (!response.ok) await throwMetaError(response, 'Meta refuse d’activer ce numéro')
 }
 
 /**
- * Fetch Meta user profile information (ID, name, email).
+ * Asks for the address book or the past messages of a number also used in the WhatsApp Business app.
+ * Accepted once each, within 24 hours of the connection; the answer comes by webhook.
  */
-export async function getMetaUserProfile(args: {
-  accessToken: string
-}): Promise<{ id: string; name?: string; email?: string }> {
-  const url = `${META_API_BASE}/me?fields=id,name,email`
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${args.accessToken}` },
+export async function requestAppData(args: { phoneNumberId: string; accessToken: string; kind: 'smb_app_state_sync' | 'history' }): Promise<void> {
+  const response = await fetch(`${META_API_BASE}/${args.phoneNumberId}/smb_app_data`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${args.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', sync_type: args.kind }),
   })
-  if (!response.ok) {
-    await throwMetaError(response, 'Échec de récupération du profil Meta')
-  }
-  return response.json()
+  if (!response.ok) await throwMetaError(response, 'Meta refuse la reprise des conversations')
 }
 
 // ============================================================
@@ -1152,7 +1136,7 @@ export async function sendFlowMessage(args: SendFlowMessageArgs): Promise<MetaSe
     return JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...recipientOf(to),
       ...(contextMessageId ? { context: { message_id: contextMessageId } } : {}),
       type: 'interactive',
       interactive,
@@ -1248,7 +1232,7 @@ export async function sendProductMessage(args: {
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...recipientOf(to),
       ...(contextMessageId ? { context: { message_id: contextMessageId } } : {}),
       type: 'interactive',
       interactive,
@@ -1299,7 +1283,7 @@ export async function sendProductListMessage(args: {
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...recipientOf(to),
       type: 'interactive',
       interactive,
     }),
@@ -1345,7 +1329,7 @@ export async function sendCatalogMessage(args: {
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...recipientOf(to),
       type: 'interactive',
       interactive,
     }),
@@ -1357,3 +1341,40 @@ export async function sendCatalogMessage(args: {
   return { messageId: data.messages?.[0]?.id ?? '' }
 }
 
+/** Two to ten products of one catalog, side by side. */
+export async function sendProductCarousel(args: {
+  phoneNumberId: string
+  accessToken: string
+  to: string
+  catalogId: string
+  retailerIds: string[]
+  bodyText: string
+}): Promise<MetaSendResult> {
+  return sendInteractive(args, {
+    type: 'carousel',
+    body: { text: args.bodyText.slice(0, 1024) },
+    action: {
+      cards: args.retailerIds.slice(0, 10).map((id, card_index) => ({
+        card_index,
+        type: 'product',
+        action: { product_retailer_id: id, catalog_id: args.catalogId },
+      })),
+    },
+  })
+}
+
+/** Asks for the number of someone who hides it: one tap shares it. */
+export async function sendContactRequest(args: { phoneNumberId: string; accessToken: string; to: string; bodyText: string }): Promise<MetaSendResult> {
+  return sendInteractive(args, { type: 'request_contact_info', body: { text: args.bodyText }, action: { name: 'request_contact_info' } })
+}
+
+async function sendInteractive(args: { phoneNumberId: string; accessToken: string; to: string }, interactive: Record<string, unknown>): Promise<MetaSendResult> {
+  const response = await fetch(`${META_API_BASE}/${args.phoneNumberId}/messages`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${args.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientOf(args.to), type: 'interactive', interactive }),
+  })
+  if (!response.ok) await throwMetaError(response, 'Meta refuse ce message')
+  const data = await response.json()
+  return { messageId: data.messages?.[0]?.id ?? '' }
+}

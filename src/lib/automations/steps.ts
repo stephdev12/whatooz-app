@@ -30,7 +30,7 @@ export const StepSchema = z.object({
   bouton: z.string().max(20).optional().describe('formulaire : texte du bouton'),
   montant: z.union([z.number(), z.string()]).optional().describe('lien_paiement : montant en FCFA ou variable'),
   etiquette: z.string().optional(),
-  membre_id: z.string().optional().describe('assigner : user_id d’un membre de l’équipe'),
+  membre_id: z.string().optional().describe('assigner : "assistant" ou le membre_id d’une personne, donné par apercu'),
   url: z.string().optional().describe('requete_http'),
   methode: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).optional(),
   corps: z.string().optional().describe('requete_http : corps JSON'),
@@ -90,7 +90,7 @@ function nodeOf(s: Step): Pick<BuilderNode, 'type' | 'data'> {
     case 'assistant_ia':
       return action('ai_agent', { prompt: s.texte ?? '' })
     case 'assigner':
-      return action('assign_agent', { assignedUserId: s.membre_id })
+      return action('assign_agent', { assignedUserId: s.membre_id }, s.membre_id === 'assistant' ? { assigneeName: 'l’assistant' } : {})
     case 'requete_http':
       return action('http_request', { method: s.methode || 'POST', url: s.url, authType: 'none', contentType: 'json', body: s.corps ?? '', queryParams: [], headersList: [] })
     case 'condition':

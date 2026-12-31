@@ -42,8 +42,15 @@ export function formatDaySeparator(d: string | Date) {
   return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
+/** Someone who hides their number behind a username: WhatsApp gives an id such as "CM.13491208655" */
+export const isUserId = (address?: string | null) => /^[A-Z]{2}\.[A-Za-z0-9.]{4,}$/.test(address ?? '')
+
+/** What identifies a customer: digits of a number, or their WhatsApp id as it is */
+export const addressOf = (raw?: string | null) => (isUserId(raw) ? raw! : (raw ?? '').replace(/\D/g, ''))
+
 /** 237690001122 → +237 690 00 11 22 */
 export function formatPhone(raw?: string | null) {
+  if (isUserId(raw)) return 'Numéro masqué'
   const digits = (raw ?? '').replace(/\D/g, '')
   if (digits.length < 8) return raw ?? ''
   const code = digits.match(/^(33|1|2\d\d|3[0-24-9]\d?|4\d)/)?.[0] ?? ''
