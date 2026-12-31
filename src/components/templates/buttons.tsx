@@ -24,11 +24,13 @@ const KINDS: { type: Type; label: string; icon: IconName; make: () => TemplateBu
 const LIMIT: Partial<Record<Type, number>> = { URL: 2, PHONE_NUMBER: 1, FLOW: 1, COPY_CODE: 1 }
 
 /** Buttons under the message, written where they are read. */
-export function TemplateButtons({ buttons, onChange, types, limit = 10, canEdit, active, onActivate, invalid }: {
+export function TemplateButtons({ buttons, onChange, types, limit = 10, longest = 40, canEdit, active, onActivate, invalid }: {
   buttons: TemplateButton[]
   onChange: (buttons: TemplateButton[]) => void
   types?: Type[]
   limit?: number
+  /** Letters Meta accepts on each */
+  longest?: number
   canEdit: boolean
   /** Position of the one being edited */
   active: number | null
@@ -49,7 +51,7 @@ export function TemplateButtons({ buttons, onChange, types, limit = 10, canEdit,
               <input
                 value={b.text}
                 readOnly={!canEdit}
-                maxLength={40}
+                maxLength={longest}
                 aria-label={`Texte du bouton ${i + 1}`}
                 placeholder="Texte du bouton"
                 onFocus={() => onActivate(i)}

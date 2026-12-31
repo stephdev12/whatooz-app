@@ -64,6 +64,9 @@ export interface TemplateDefinition {
   pending?: boolean
 }
 
+/** Meta accepts cards to swipe in a promotion only. */
+export const categoryOf = (t: Pick<TemplateDefinition, 'category' | 'carousel'>): TemplateCategory => (t.carousel?.type === 'PRODUCT' || t.carousel?.cards.length ? 'MARKETING' : t.category)
+
 export interface TemplateRow {
   id: string
   name: string

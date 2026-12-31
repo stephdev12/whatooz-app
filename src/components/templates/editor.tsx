@@ -20,7 +20,7 @@ import { formatMoney } from '@/lib/format'
 import { notify } from '@/lib/notify'
 import { play } from '@/lib/sound'
 import { KNOWN_VARIABLES } from '@/lib/templates/recipes'
-import { LANGUAGES, type CarouselCard, type TemplateButton, type TemplateDefinition, type TemplateHeader, type TemplateRow, type TemplateVariable } from '@/lib/templates/types'
+import { categoryOf, LANGUAGES, type CarouselCard, type TemplateButton, type TemplateDefinition, type TemplateHeader, type TemplateRow, type TemplateVariable } from '@/lib/templates/types'
 import { validateTemplate } from '@/lib/templates/validator'
 import { cn } from '@/lib/utils'
 import { slug } from '@/lib/whatsapp/flows/build'
@@ -59,7 +59,7 @@ function fromMeta(row: TemplateRow): Partial<TemplateDefinition> {
     ...(cards?.[0]?.components.some((c: any) => c.format?.toUpperCase() === 'PRODUCT') ? { carousel: { type: 'PRODUCT', cards: [], products: [] } } : cards && { carousel: { type: 'MEDIA', cards: cards.map((c) => { const p = (t: string) => c.components.find((x: any) => x.type?.toUpperCase() === t); return { media: { type: p('HEADER')?.format ?? 'IMAGE' }, body: p('BODY')?.text ?? '', buttons: (p('BUTTONS')?.buttons ?? []).map(button) } as CarouselCard }) } }),
   }
 }
-const closeDraft = ({ text, variables, ...rest }: Draft): TemplateDefinition => ({ ...rest, type: rest.carousel?.type === 'PRODUCT' ? 'PRODUCT_CAROUSEL' : rest.carousel?.cards.length ? 'MEDIA_CAROUSEL' : 'STANDARD', body: closeBody(text, variables) })
+const closeDraft = ({ text, variables, ...rest }: Draft): TemplateDefinition => ({ ...rest, category: categoryOf(rest), type: rest.carousel?.type === 'PRODUCT' ? 'PRODUCT_CAROUSEL' : rest.carousel?.cards.length ? 'MEDIA_CAROUSEL' : 'STANDARD', body: closeBody(text, variables) })
 
 export function TemplateEditor({ template, organizationId, canEdit: allowed }: { template: TemplateRow; organizationId: string; canEdit: boolean }) {
   const router = useRouter()
@@ -158,6 +158,7 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
   const setCards = (next: CarouselCard[]) => change({ carousel: next.length ? { type: 'MEDIA', cards: next } : undefined })
   const products = draft.carousel?.type === 'PRODUCT' ? (draft.carousel.products ?? []) : null
   const plain = !cards.length && !products
+  const category = categoryOf(draft)
   const newCard = (like?: CarouselCard): CarouselCard => ({ media: { type: 'IMAGE' }, body: '', buttons: (like?.buttons ?? []).map((b) => ({ ...b })) })
 
   const send = async () => {
@@ -270,7 +271,7 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
                           <MenuItem onClick={() => change({ header: { type: 'TEXT', text: '' } })}><Icon name="title" size={19} />Titre</MenuItem>
                           <MenuSeparator />
                           <MenuItem onClick={() => change({ carousel: { type: 'MEDIA', cards: [newCard(), newCard()] } })}><Icon name="layers" size={19} />Images à défiler</MenuItem>
-                          <MenuItem onClick={() => { change({ category: 'MARKETING', carousel: { type: 'PRODUCT', cards: [], products: [] } }); setChoosing(true) }}><Icon name="product" size={19} />Produits à défiler</MenuItem>
+                          <MenuItem onClick={() => { change({ carousel: { type: 'PRODUCT', cards: [], products: [] } }); setChoosing(true) }}><Icon name="product" size={19} />Produits à défiler</MenuItem>
                         </Menu>
                       )
                     ) : (
@@ -332,6 +333,7 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
                       buttons={c.buttons}
                       types={['QUICK_REPLY', 'URL', 'PHONE_NUMBER']}
                       limit={2}
+                      longest={25}
                       canEdit={canEdit}
                       active={active?.card === i ? active.button : null}
                       onActivate={(button) => setActive(button === null ? null : { card: i, button })}
@@ -388,13 +390,13 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
               </div>
             )}
 
-            <List className="mt-8" footer={draft.category === 'UTILITY' ? 'Suivi : commande, livraison, rendez-vous, compte. Meta refuse une promotion envoyée ainsi.' : 'Promotion : offres, nouveautés, relances.'}>
+            <List className="mt-8" footer={!plain ? `Meta accepte les ${products ? 'produits' : 'images'} à défiler seulement dans une promotion.` : category === 'UTILITY' ? 'Suivi : commande, livraison, rendez-vous, compte. Meta refuse une promotion envoyée ainsi.' : 'Promotion : offres, nouveautés, relances.'}>
               <div className="flex min-h-14 items-center gap-3 px-4 py-2 max-sm:flex-wrap">
                 <span className="flex-1 text-[14.5px] font-medium">Usage</span>
                 <Segmented
                   label="Usage"
-                  options={products ? [{ value: 'MARKETING', label: 'Promotion' }] : [{ value: 'MARKETING', label: 'Promotion' }, { value: 'UTILITY', label: 'Suivi' }]}
-                  value={draft.category === 'UTILITY' ? 'UTILITY' : 'MARKETING'}
+                  options={!plain ? [{ value: 'MARKETING', label: 'Promotion' }] : [{ value: 'MARKETING', label: 'Promotion' }, { value: 'UTILITY', label: 'Suivi' }]}
+                  value={category === 'UTILITY' ? 'UTILITY' : 'MARKETING'}
                   onChange={(category) => canEdit && !(known && row.status === 'APPROVED') && change({ category })}
                   className={cn(known && row.status === 'APPROVED' && 'opacity-60')}
                 />

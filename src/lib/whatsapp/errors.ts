@@ -42,6 +42,7 @@ const WORDS: Record<number, string> = {
   133010: 'Ce numéro n’est pas activé. Vérifiez-le dans Réglages, Numéros WhatsApp.',
   133015: 'Ce numéro vient d’être supprimé chez Meta. Réessayez dans 5 minutes.',
   133016: 'Trop d’essais sur ce numéro. Réessayez dans 72 h.',
+  2388269: 'Meta accepte les cartes à défiler seulement dans une promotion.',
   2388039: 'Ce modèle est en cours d’examen : attendez la réponse de WhatsApp.',
   2388019: 'Votre compte a atteint le nombre maximal de modèles.',
   2388293: 'Trop d’informations à remplir pour un texte si court. Allongez-le.',
