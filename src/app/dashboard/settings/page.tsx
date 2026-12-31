@@ -7,7 +7,6 @@ import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { FileField } from '@/components/ui/file-field'
-import { Icon } from '@/components/ui/icon'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/ui/label'
 import { List, Page, Row } from '@/components/ui/page'
@@ -68,7 +67,7 @@ export default function SettingsPage() {
 
       <List title={activeOrganization?.name}>
         {isAdmin && <Row icon="building" tone="orange" title="Nom et logo" onClick={() => setEdit('space')} />}
-        <Row icon="phone" tone="green" title="Numéros WhatsApp" value={facts?.number} href="/dashboard/settings/numbers" />
+        <Row icon="phone" tone="green" title="WhatsApp" value={facts?.number} href="/dashboard/settings/numbers" />
         <Row icon="team" tone="blue" title="Équipe" value={facts?.team} href="/dashboard/team" />
         <Row icon="widget" tone="teal" title="Boutique en ligne" href="/dashboard/settings/shop" />
         <Row icon="plan" tone="amber" title="Forfait" value={facts?.plan} href="/dashboard/settings/billing" />

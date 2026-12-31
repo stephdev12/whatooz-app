@@ -68,7 +68,7 @@ export default function ShopSettingsPage() {
       back="/dashboard/settings"
       actions={
         <>
-          <a href={`/shop/${saved.slug}`} target="_blank" rel="noopener" className={buttonClass('ghost')}>Voir<ExternalLink className="size-3.5" /></a>
+          <a href={`/shop/${saved.slug}`} target="_blank" rel="noopener" className={buttonClass('ghost', 'default', 'max-sm:hidden')}>Voir<ExternalLink className="size-3.5" /></a>
           {isAdmin && <Button disabled={!changed || slug.length < 3} loading={busy} onClick={() => void save()}>Enregistrer</Button>}
         </>
       }

@@ -879,7 +879,7 @@ export async function createWabaFlow(args: {
   flowJson?: Record<string, unknown> | string
   publish?: boolean
 }): Promise<{ id: string; validation_errors?: any[] }> {
-  const { wabaId, accessToken, name, categories = ['OTHER'], flowJson, publish = false } = args
+  const { wabaId, accessToken, name, categories = ['OTHER'], flowJson } = args
   const url = `${META_API_BASE}/${wabaId}/flows`
 
   // Ensure all categories are strictly recognized by Meta

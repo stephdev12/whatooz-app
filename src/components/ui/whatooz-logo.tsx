@@ -6,14 +6,12 @@ import { cn } from '@/lib/utils'
 interface WhatoozLogoProps {
   className?: string
   size?: 'sm' | 'md' | 'lg' | 'xl'
-  showText?: boolean
   variant?: 'light' | 'dark' | 'auto'
 }
 
 export function WhatoozLogo({
   className,
   size = 'md',
-  showText = false,
   variant = 'auto',
 }: WhatoozLogoProps) {
   // Dimensions for the icon container

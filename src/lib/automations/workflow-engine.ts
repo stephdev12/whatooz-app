@@ -15,7 +15,7 @@ import { replyWithAssistant } from '@/lib/ai/auto-reply'
 import { resolveTemplate } from '@/lib/campaigns/send'
 import { buildTemplateComponents, missingFields, renderTemplate, type Filling } from '@/lib/templates/fill'
 import { eventSlot, notionId, notionProperties } from '@/lib/integrations/shapes'
-import { paymentAmount, productIds, titleOf } from './blocks'
+import { paymentAmount, productIds } from './blocks'
 import {
   getGoogleAccessToken,
   parseSpreadsheetId,

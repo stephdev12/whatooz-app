@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { ShieldCheck, Lock, Eye, Server, RefreshCw, Mail, ArrowLeft, BookOpen, ScrollText } from 'lucide-react'
+import { Mail, ArrowLeft, ScrollText } from 'lucide-react'
 
 export const metadata = {
   title: 'Conditions Générales d\'Utilisation — Whatooz',

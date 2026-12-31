@@ -79,7 +79,8 @@ export async function POST(request: NextRequest) {
       organization: org,
       role: 'AGENT',
     })
-  } catch (err: any) {
+  } catch (e) {
+    console.error('[Join]', e)
     return NextResponse.json({ error: 'Impossible de rejoindre l’équipe. Réessayez.' }, { status: 500 })
   }
 }
