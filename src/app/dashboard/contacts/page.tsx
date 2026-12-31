@@ -1,764 +1,321 @@
 'use client'
 
-import { useState, useEffect, useRef, useMemo } from 'react'
-import {
-  Users,
-  Search,
-  Plus,
-  MoreVertical,
-  Mail,
-  Phone,
-  Upload,
-  Download,
-  Loader2,
-  CheckCircle2,
-  AlertCircle,
-  Tag as TagIcon,
-  Check
-} from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Check, MoreHorizontal, Plus, X } from 'lucide-react'
+import { ImportContacts } from '@/components/contacts/import'
+import { ManageTags } from '@/components/contacts/tags'
+import { ContactPanel } from '@/components/inbox/contact-panel'
+import type { Contact, Tag } from '@/components/inbox/types'
+import { SECTIONS } from '@/components/shell/nav'
+import { Avatar } from '@/components/ui/avatar'
+import { Button, buttonClass } from '@/components/ui/button'
+import { Confirm, Dialog, Sheet } from '@/components/ui/dialog'
+import { Icon } from '@/components/ui/icon'
+import { Input } from '@/components/ui/input'
+import { Field } from '@/components/ui/label'
+import { Menu, MenuItem, MenuSeparator } from '@/components/ui/menu'
+import { Empty, List, Page, SkeletonList } from '@/components/ui/page'
+import { SearchField } from '@/components/ui/search-field'
 import { useOrganization } from '@/hooks/use-organization'
-import { format } from 'date-fns'
-import { fr } from 'date-fns/locale'
+import { usePermissions } from '@/hooks/use-permissions'
+import { api } from '@/lib/api'
+import { downloadCsv } from '@/lib/csv'
+import { formatDay, formatNumber, formatPhone, plural } from '@/lib/format'
+import { notify } from '@/lib/notify'
+import { play } from '@/lib/sound'
+import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 
-interface TagItem {
-  id: string
-  name: string
-  color: string
-}
-
-interface Contact {
-  id: string
-  name: string | null
-  phone: string
-  email: string | null
-  status: string
-  created_at: string
-  tags?: TagItem[]
-}
+const PAGE = 50
+const FIELDS = 'id, name, phone, email, created_at, marketing_opt_out, contact_tags(tags(id, name, color))'
+const toContact = ({ contact_tags, ...c }: any): Contact => ({ ...c, tags: (contact_tags ?? []).map((t: any) => t.tags).filter(Boolean) })
+const isNamed = (c: Contact) => Boolean(c.name && c.name.replace(/\D/g, '') !== c.phone)
 
 export default function ContactsPage() {
+  const router = useRouter()
   const { activeOrganization } = useOrganization()
-  const [contacts, setContacts] = useState<Contact[]>([])
-  const [availableTags, setAvailableTags] = useState<TagItem[]>([])
-  const [selectedTagId, setSelectedTagId] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [searchTerm, setSearchTerm] = useState('')
+  const { isManager, isOperator } = usePermissions()
+  const organizationId = activeOrganization?.id ?? ''
+  const [items, setItems] = useState<Contact[] | null>(null)
+  const [total, setTotal] = useState<number | null>(null)
+  const [everyone, setEveryone] = useState<number | null>(null)
+  const [tags, setTags] = useState<Tag[]>([])
+  const [failed, setFailed] = useState(false)
+  const [query, setQuery] = useState('')
+  const [tag, setTag] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string[]>([])
+  const [open, setOpen] = useState<Contact | null>(null)
+  const [dialog, setDialog] = useState<'add' | 'import' | 'tags' | 'delete' | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [code, setCode] = useState('')
 
-  // Modal State
-  const [isModalOpen, setIsModalOpen] = useState(false)
-  const [newName, setNewName] = useState('')
-  const [newPhone, setNewPhone] = useState('')
-  const [newEmail, setNewEmail] = useState('')
-  const [newSelectedTags, setNewSelectedTags] = useState<string[]>([])
-  const [creating, setCreating] = useState(false)
-
-  // Edit Modal State
-  const [editingContact, setEditingContact] = useState<Contact | null>(null)
-  const [editName, setEditName] = useState('')
-  const [editPhone, setEditPhone] = useState('')
-  const [editEmail, setEditEmail] = useState('')
-  const [editSelectedTags, setEditSelectedTags] = useState<string[]>([])
-  const [updating, setUpdating] = useState(false)
-
-  // VCF Upload State
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [uploadError, setUploadError] = useState('')
-  const [uploadSuccess, setUploadSuccess] = useState('')
-
-  useEffect(() => {
-    if (activeOrganization) {
-      loadContacts()
-    }
-  }, [activeOrganization])
-
-  const loadContacts = async () => {
-    try {
-      setLoading(true)
-      const supabase = createClient()
-
-      // 1. Load organization tags
-      const { data: tagsData } = await supabase
-        .from('tags')
-        .select('id, name, color')
-        .eq('organization_id', activeOrganization!.id)
-        .order('name', { ascending: true })
-
-      if (tagsData) {
-        setAvailableTags(tagsData)
-      }
-
-      // 2. Load contacts with tags
-      const { data, error } = await supabase
+  // ── Loading, one page after the other ──
+  const run = useRef(0)
+  const loading = useRef(false)
+  const select = useCallback(
+    (from: number, count: number) => {
+      const q = query.trim().replace(/[%,()\\*"]/g, '')
+      const digits = q.replace(/\D/g, '')
+      let request = createClient()
         .from('contacts')
-        .select('*, contact_tags(tag_id, tags(id, name, color))')
-        .eq('organization_id', activeOrganization!.id)
+        .select(tag ? `${FIELDS}, picked:contact_tags!inner(tag_id)` : FIELDS, { count: from ? undefined : 'exact' })
+        .eq('organization_id', organizationId)
         .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, from + count - 1)
+      if (tag) request = request.eq('picked.tag_id', tag)
+      if (q) request = request.or([`name.ilike.%${q}%`, `email.ilike.%${q}%`, digits && `phone.ilike.%${digits}%`].filter(Boolean).join(','))
+      return request
+    },
+    [organizationId, query, tag]
+  )
+  const load = useCallback(async () => {
+    if (!organizationId) return
+    const mine = ++run.current
+    loading.current = true
+    setFailed(false)
+    const { data, count, error } = await select(0, PAGE)
+    if (mine !== run.current) return
+    loading.current = false
+    if (error) return setFailed(true)
+    setItems(data.map(toContact))
+    setTotal(count)
+    if (!query.trim() && !tag) setEveryone(count)
+  }, [organizationId, query, select, tag])
+  useEffect(() => {
+    const timer = setTimeout(() => void load(), query ? 200 : 0)
+    return () => clearTimeout(timer)
+  }, [load, query])
+  const more = useCallback(async () => {
+    if (loading.current || !items || total === null || items.length >= total) return
+    loading.current = true
+    const mine = run.current
+    const { data } = await select(items.length, PAGE)
+    loading.current = false
+    if (mine !== run.current || !data) return
+    setItems((all) => [...all!, ...data.map(toContact).filter((c: Contact) => !all!.some((x) => x.id === c.id))])
+  }, [items, select, total])
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!end.current) return
+    const seen = new IntersectionObserver(([e]) => e.isIntersecting && void more(), { rootMargin: '600px' })
+    seen.observe(end.current)
+    return () => seen.disconnect()
+  }, [more])
 
-      if (error) throw error
+  const loadTags = useCallback(async () => {
+    if (!organizationId) return
+    const { data } = await createClient().from('tags').select('id, name, color').eq('organization_id', organizationId).order('name')
+    setTags(data ?? [])
+  }, [organizationId])
+  useEffect(() => {
+    void loadTags()
+    if (!organizationId) return
+    // Numbers written without a country are most likely from the shop's own
+    void api('/api/whatsapp/numbers', organizationId).then(({ numbers }) => setCode(formatPhone(numbers[0]?.display_phone_number).match(/^\+(\d+) /)?.[1] ?? ''), () => {})
+  }, [loadTags, organizationId])
 
-      const normalized: Contact[] = (data || []).map((c: any) => ({
-        id: c.id,
-        name: c.name,
-        phone: c.phone,
-        email: c.email,
-        status: c.status || 'ACTIVE',
-        created_at: c.created_at,
-        tags: (c.contact_tags || [])
-          .map((ct: any) => ct.tags)
-          .filter(Boolean),
-      }))
-
-      setContacts(normalized)
-    } catch (err) {
-      console.error('Error loading contacts:', err)
-    } finally {
-      setLoading(false)
-    }
+  const refreshOne = async (id: string) => {
+    const { data } = await createClient().from('contacts').select(FIELDS).eq('id', id).maybeSingle()
+    if (data) setItems((all) => all && all.map((c) => (c.id === id ? toContact(data) : c)))
+    void loadTags()
   }
-
-  const handleCreateContact = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!activeOrganization || !newPhone) return
-
-    setCreating(true)
+  const toggle = (id: string) => setPicked((all) => (all.includes(id) ? all.filter((x) => x !== id) : [...all, id]))
+  const label = async (t: Tag) => {
+    // Everyone already has it: take it off
+    const has = picked.every((id) => items?.find((c) => c.id === id)?.tags.some((x) => x.id === t.id))
     try {
-      const supabase = createClient()
-      const { data, error } = await supabase
-        .from('contacts')
-        .insert({
-          organization_id: activeOrganization.id,
-          name: newName,
-          phone: newPhone,
-          email: newEmail,
-        })
-        .select()
-        .single()
-
-      if (error) throw error
-
-      let assignedTags: TagItem[] = []
-      if (newSelectedTags.length > 0) {
-        await supabase
-          .from('contact_tags')
-          .insert(newSelectedTags.map((tid) => ({ contact_id: data.id, tag_id: tid })))
-        assignedTags = availableTags.filter((t) => newSelectedTags.includes(t.id))
-      }
-
-      setContacts([{ ...data, tags: assignedTags }, ...contacts])
-      setIsModalOpen(false)
-      setNewName('')
-      setNewPhone('')
-      setNewEmail('')
-      setNewSelectedTags([])
-    } catch (err) {
-      console.error('Error creating contact:', err)
-    } finally {
-      setCreating(false)
+      const { count } = await api('/api/contacts', organizationId, { method: 'PATCH', body: { ids: picked, tag: t.name, remove: has } })
+      play(has ? 'off' : 'on')
+      notify.info(`« ${t.name} » ${has ? 'retirée de' : 'ajoutée à'} ${plural(count, 'contact')}`)
+      setItems((all) => all && all.map((c) => (picked.includes(c.id) ? { ...c, tags: has ? c.tags.filter((x) => x.id !== t.id) : [...c.tags.filter((x) => x.id !== t.id), t] } : c)))
+    } catch (e: any) {
+      notify.failed(e.message)
     }
   }
-
-  const handleUpdateContact = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!editingContact) return
-
-    setUpdating(true)
+  const remove = async () => {
+    setBusy(true)
     try {
-      const supabase = createClient()
-      const { data, error } = await supabase
-        .from('contacts')
-        .update({
-          name: editName,
-          phone: editPhone,
-          email: editEmail,
-        })
-        .eq('id', editingContact.id)
-        .select()
-        .single()
-
-      if (error) throw error
-
-      // Synchronize contact_tags
-      await supabase.from('contact_tags').delete().eq('contact_id', editingContact.id)
-      if (editSelectedTags.length > 0) {
-        await supabase
-          .from('contact_tags')
-          .insert(editSelectedTags.map((tid) => ({ contact_id: editingContact.id, tag_id: tid })))
-      }
-      const assignedTags = availableTags.filter((t) => editSelectedTags.includes(t.id))
-
-      // Also update conversations that belong to this phone number
-      await supabase
-        .from('conversations')
-        .update({ contact_name: editName })
-        .eq('organization_id', activeOrganization?.id)
-        .eq('contact_phone', editingContact.phone)
-
-      setContacts(contacts.map(c => c.id === editingContact.id ? { ...data, tags: assignedTags } : c))
-      setEditingContact(null)
-    } catch (err) {
-      console.error('Error updating contact:', err)
+      const { count } = await api('/api/contacts', organizationId, { method: 'DELETE', body: { ids: picked } })
+      notify.done(plural(count, 'contact supprimé', 'contacts supprimés'))
+      setDialog(null)
+      setPicked([])
+      void load()
+    } catch (e: any) {
+      notify.failed(e.message)
     } finally {
-      setUpdating(false)
+      setBusy(false)
     }
   }
-
-  const parseVCF = (vcfData: string) => {
-    const contactsToInsert: { name: string; phone: string; email: string }[] = []
-    const lines = vcfData.split(/\r?\n/)
-    
-    let currentContact: any = null
-
-    for (const line of lines) {
-      if (line.startsWith('BEGIN:VCARD')) {
-        currentContact = { name: '', phone: '', email: '' }
-      } else if (line.startsWith('END:VCARD')) {
-        if (currentContact && currentContact.phone) {
-          // Only add if we have at least a phone number
-          contactsToInsert.push(currentContact)
-        }
-        currentContact = null
-      } else if (currentContact) {
-        if (line.startsWith('FN:')) {
-          currentContact.name = line.substring(3).trim()
-        } else if (line.startsWith('TEL') || line.includes('TEL;')) {
-          // Extract phone number - can be complex format like TEL;TYPE=CELL:+123456
-          const parts = line.split(':')
-          if (parts.length > 1) {
-            // Basic cleanup to remove non-numeric characters (except leading +)
-            const rawPhone = parts[1].trim()
-            const cleanedPhone = rawPhone.replace(/[^\d+]/g, '')
-            currentContact.phone = cleanedPhone
-          }
-        } else if (line.startsWith('EMAIL') || line.includes('EMAIL;')) {
-          const parts = line.split(':')
-          if (parts.length > 1) {
-            currentContact.email = parts[1].trim()
-          }
-        }
-      }
+  const exportAll = async () => {
+    const all: Contact[] = []
+    for (;;) {
+      const { data, error } = await select(all.length, 1000)
+      if (error) return notify.failed('Export impossible')
+      all.push(...data.map(toContact))
+      if (data.length < 1000) break
     }
-    return contactsToInsert
+    downloadCsv('Contacts', ['Nom', 'Téléphone', 'E-mail', 'Étiquettes', 'Reçoit les diffusions', 'Ajouté le'], all.map((c) => [isNamed(c) ? c.name : '', `+${c.phone}`, c.email, c.tags.map((t) => t.name), !c.marketing_opt_out, formatDay(c.created_at!)]))
   }
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file || !activeOrganization) return
-
-    setUploading(true)
-    setUploadError('')
-    setUploadSuccess('')
-
-    try {
-      const text = await file.text()
-      const parsedContacts = parseVCF(text)
-
-      if (parsedContacts.length === 0) {
-        setUploadError('Aucun contact valide trouvé dans le fichier.')
-        setUploading(false)
-        return
-      }
-
-      // Deduplicate and format for insertion
-      const uniquePhones = new Set()
-      const toInsert = parsedContacts.filter(c => {
-        if (uniquePhones.has(c.phone)) return false
-        uniquePhones.add(c.phone)
-        return true
-      }).map(c => ({
-        organization_id: activeOrganization.id,
-        name: c.name || null,
-        phone: c.phone,
-        email: c.email || null,
-        status: 'ACTIVE'
-      }))
-
-      const supabase = createClient()
-      const { data, error } = await supabase
-        .from('contacts')
-        .insert(toInsert)
-        .select()
-
-      if (error) {
-        // If there's a unique constraint violation or something
-        console.error(error)
-        setUploadError('Erreur lors de l\'import. Certains contacts existent peut-être déjà.')
-      } else {
-        setUploadSuccess(`${data.length} contacts importés avec succès !`)
-        setContacts(prev => [...data, ...prev])
-      }
-    } catch (err) {
-      console.error(err)
-      setUploadError('Impossible de lire le fichier VCF.')
-    } finally {
-      setUploading(false)
-      // Reset input
-      if (fileInputRef.current) {
-        fileInputRef.current.value = ''
-      }
-    }
-  }
-
-  // Calculate count of contacts per tag
-  const tagCounts = useMemo(() => {
-    const map = new Map<string, number>()
-    contacts.forEach((c) => {
-      c.tags?.forEach((t) => {
-        map.set(t.id, (map.get(t.id) || 0) + 1)
-      })
-    })
-    return map
-  }, [contacts])
-
-  const filteredContacts = useMemo(() => {
-    const s = searchTerm.trim().toLowerCase()
-    return contacts.filter((c) => {
-      const matchesSearch =
-        !s ||
-        (c.name?.toLowerCase() || '').includes(s) ||
-        c.phone.includes(s) ||
-        (c.email?.toLowerCase() || '').includes(s) ||
-        Boolean(c.tags && c.tags.some((t) => t.name.toLowerCase().includes(s)))
-
-      const matchesTag =
-        !selectedTagId ||
-        Boolean(c.tags && c.tags.some((t) => t.id === selectedTagId))
-
-      return matchesSearch && matchesTag
-    })
-  }, [contacts, searchTerm, selectedTagId])
-
+  const nobody = everyone === 0 && !query && !tag
   return (
-    <div className="w-full max-w-7xl mx-auto flex flex-col gap-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground font-heading">Contacts</h1>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">Gérez votre base de données clients et prospects.</p>
-        </div>
-        
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          <input 
-            type="file" 
-            accept=".vcf" 
-            className="hidden" 
-            ref={fileInputRef}
-            onChange={handleFileUpload}
-          />
-          <button 
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className="flex items-center gap-2 rounded-xl bg-card px-3.5 py-2 text-xs sm:text-sm font-medium text-foreground shadow-xs border border-border hover:bg-secondary transition-colors disabled:opacity-50"
-          >
-            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-            <span>Importer VCF</span>
-          </button>
-
-          <button 
-            onClick={() => {
-              setNewName('')
-              setNewPhone('')
-              setNewEmail('')
-              setNewSelectedTags([])
-              setIsModalOpen(true)
-            }}
-            className="flex items-center gap-2 rounded-xl bg-primary px-3.5 py-2 text-xs sm:text-sm font-semibold text-primary-foreground shadow-xs hover:bg-primary/90 transition-all active:scale-95"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Nouveau Contact</span>
-          </button>
-        </div>
-      </div>
-
-      {uploadError && (
-        <div className="flex items-center gap-2 p-3.5 rounded-xl bg-destructive/10 text-destructive text-xs sm:text-sm">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{uploadError}</span>
-        </div>
-      )}
-      
-      {uploadSuccess && (
-        <div className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{uploadSuccess}</span>
-        </div>
-      )}
-
-      <div className="rounded-2xl border border-border bg-card shadow-xs flex flex-col overflow-hidden">
-        <div className="p-4 border-b border-border flex flex-col gap-3">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="relative w-full max-w-sm">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <input 
-                type="text" 
-                placeholder="Rechercher par nom, numéro, email ou tag..." 
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-9 pr-4 py-2 rounded-xl border border-input bg-background text-xs sm:text-sm focus:outline-none focus:border-primary transition-shadow"
-              />
-            </div>
-            <div className="text-xs text-muted-foreground self-end sm:self-auto flex items-center gap-2">
-              <span>{filteredContacts.length} contact{filteredContacts.length > 1 ? 's' : ''}</span>
-              {selectedTagId && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedTagId(null)}
-                  className="text-primary hover:underline font-semibold"
-                >
-                  (Effacer filtre)
-                </button>
-              )}
-            </div>
+    <Page
+      title={<>{SECTIONS.contacts.label}{Boolean(everyone) && <span className="ml-2.5 text-[17px] font-normal tabular-nums text-muted-foreground">{formatNumber(everyone!)}</span>}</>}
+      actions={
+        <>
+          <Menu trigger={<Button variant="ghost" size="icon" aria-label="Plus"><MoreHorizontal className="size-5" /></Button>}>
+            {isOperator && <MenuItem onClick={() => setDialog('import')}><Icon name="upload" size={18} />Importer</MenuItem>}
+            <MenuItem onClick={() => void exportAll()}><Icon name="download" size={18} />Exporter</MenuItem>
+            {isOperator && <><MenuSeparator /><MenuItem onClick={() => setDialog('tags')}><Icon name="tag" size={18} />Étiquettes</MenuItem></>}
+          </Menu>
+          {isOperator && !nobody && <Button onClick={() => setDialog('add')}><Plus className="size-4" />Ajouter</Button>}
+        </>
+      }
+    >
+      {nobody ? (
+        <Empty icon="contacts" tone="green" title="Vos clients arrivent ici tout seuls" action={isOperator && <div className="flex gap-2"><Button variant="secondary" onClick={() => setDialog('add')}>Ajouter un contact</Button><Button onClick={() => setDialog('import')}>Importer un fichier</Button></div>}>
+          Chaque personne qui vous écrit sur WhatsApp est enregistrée. Vous pouvez aussi importer votre répertoire.
+        </Empty>
+      ) : (
+        <>
+          <div className="mb-4 flex flex-wrap items-center gap-2.5">
+            <SearchField value={query} onChange={setQuery} placeholder="Nom, numéro ou e-mail" className="w-full sm:w-72" />
+            {tags.length > 0 && (
+              <div className="no-scrollbar -mx-4 flex min-w-0 max-w-[100vw] flex-1 gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0" role="group" aria-label="Filtrer par étiquette">
+                {tags.map((t) => {
+                  const on = tag === t.id
+                  return (
+                    <button key={t.id} type="button" aria-pressed={on} onClick={() => { setTag(on ? null : t.id); setPicked([]) }} className={cn('press flex h-9 shrink-0 items-center gap-2 rounded-full px-3.5 text-[13.5px] font-medium transition-colors', on ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-secondary/70 hover:text-foreground')}>
+                      <span className="size-2 rounded-full" style={{ background: t.color }} />
+                      {t.name}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
-
-          {/* Tag filters strip */}
-          {availableTags.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 pb-0.5">
-              <button
-                type="button"
-                onClick={() => setSelectedTagId(null)}
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition-all shrink-0',
-                  !selectedTagId
-                    ? 'bg-foreground text-background font-semibold shadow-xs'
-                    : 'bg-secondary text-muted-foreground hover:bg-muted hover:text-foreground'
-                )}
-              >
-                <span>Tous les contacts</span>
-                <span className="text-[10px] opacity-70">({contacts.length})</span>
-              </button>
-              {availableTags.map((tag) => {
-                const isSelected = selectedTagId === tag.id
-                const count = tagCounts.get(tag.id) || 0
+          {failed ? (
+            <Empty icon="warning" title="Contacts indisponibles" action={<Button onClick={() => void load()}>Réessayer</Button>} />
+          ) : !items ? (
+            <SkeletonList rows={8} />
+          ) : (
+            <List>
+              {items.map((c) => {
+                const on = picked.includes(c.id)
                 return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    onClick={() => setSelectedTagId(isSelected ? null : tag.id)}
-                    style={{
-                      backgroundColor: isSelected ? tag.color : `${tag.color}15`,
-                      color: isSelected ? '#ffffff' : tag.color,
-                      borderColor: `${tag.color}35`,
-                    }}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition-all shrink-0 border',
-                      isSelected && 'shadow-xs font-semibold'
-                    )}
-                    title={`Filtrer par le tag ${tag.name}`}
-                  >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: isSelected ? '#ffffff' : tag.color }}
-                    />
-                    <span>{tag.name}</span>
-                    <span className="text-[10px] opacity-80">({count})</span>
-                  </button>
+                  <div key={c.id} className={cn('group flex min-h-[62px] items-center transition-colors', on ? 'bg-accent/60' : 'hover:bg-muted/70')}>
+                    <button type="button" role="checkbox" aria-checked={on} aria-label={`Sélectionner ${c.name || formatPhone(c.phone)}`} onClick={() => toggle(c.id)} className="relative ml-2.5 flex size-12 shrink-0 items-center justify-center">
+                      <Avatar name={isNamed(c) ? c.name : ''} size={38} className={cn('transition-opacity duration-150', on ? 'opacity-0' : 'group-hover:opacity-0 pointer-coarse:group-hover:opacity-100')} />
+                      <span className={cn('absolute flex size-6 items-center justify-center rounded-full transition-[opacity,transform] duration-150', on ? 'bg-foreground text-background' : 'scale-90 bg-card opacity-0 ring-[1.5px] ring-inset ring-foreground/25 group-hover:scale-100 group-hover:opacity-100 pointer-coarse:opacity-0!')}>{on && <Check className="size-3.5" strokeWidth={3} />}</span>
+                    </button>
+                    <button type="button" onClick={() => (picked.length ? toggle(c.id) : setOpen(c))} className="flex min-w-0 flex-1 items-center gap-4 self-stretch py-2.5 pl-1.5 pr-4 text-left">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[14.5px] font-medium">{isNamed(c) ? c.name : formatPhone(c.phone)}</span>
+                        <span className="block truncate text-[13px] text-muted-foreground">{isNamed(c) ? formatPhone(c.phone) : 'Sans nom'}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {c.marketing_opt_out && <span title="Ne reçoit plus les diffusions" className="text-muted-foreground"><Icon name="mute" size={17} /></span>}
+                        {c.tags.slice(0, 3).map((t) => (
+                          <span key={t.id} title={t.name} className="flex items-center gap-1.5 rounded-full bg-secondary/80 text-[12px] font-medium max-sm:bg-transparent sm:px-2.5 sm:py-0.5"><span className="size-2 rounded-full" style={{ background: t.color }} /><span className="max-sm:sr-only">{t.name}</span></span>
+                        ))}
+                      </span>
+                    </button>
+                  </div>
                 )
               })}
-            </div>
+              {!items.length && <p className="py-14 text-center text-[14px] text-muted-foreground">Personne ne correspond.</p>}
+            </List>
           )}
-        </div>
-
-        <div className="overflow-x-auto w-full">
-          {loading ? (
-            <div className="flex items-center justify-center p-12">
-              <Loader2 className="w-6 h-6 animate-spin text-primary" />
-            </div>
-          ) : filteredContacts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center text-center p-8 sm:p-12">
-              <div className="w-12 h-12 bg-secondary rounded-2xl flex items-center justify-center mb-3">
-                <Users className="w-6 h-6 text-muted-foreground" />
-              </div>
-              <h3 className="text-base font-semibold text-foreground mb-1">Aucun contact trouvé</h3>
-              <p className="text-xs text-muted-foreground max-w-sm">Vous n'avez pas encore de contacts, ou aucun ne correspond à vos filtres.</p>
-            </div>
-          ) : (
-            <table className="w-full min-w-[640px] text-left text-sm text-muted-foreground">
-              <thead className="bg-secondary/50 text-xs uppercase text-muted-foreground sticky top-0 backdrop-blur-md">
-                <tr>
-                  <th className="px-6 py-4 font-medium">Contact</th>
-                  <th className="px-6 py-4 font-medium">Coordonnées</th>
-                  <th className="px-6 py-4 font-medium">Statut</th>
-                  <th className="px-6 py-4 font-medium">Date d'ajout</th>
-                  <th className="px-6 py-4 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredContacts.map(contact => (
-                  <tr key={contact.id} className="hover:bg-secondary/80 transition-colors group">
-                    <td className="px-6 py-4">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold shrink-0">
-                          {contact.name ? contact.name.charAt(0).toUpperCase() : <Users className="w-5 h-5" />}
-                        </div>
-                        <div className="min-w-0">
-                          <span className="font-semibold text-foreground block truncate">{contact.name || 'Inconnu'}</span>
-                          {contact.tags && contact.tags.length > 0 && (
-                            <div className="flex flex-wrap gap-1 mt-1">
-                              {contact.tags.map(tag => (
-                                <button
-                                  key={tag.id}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    setSelectedTagId(selectedTagId === tag.id ? null : tag.id)
-                                  }}
-                                  style={{ backgroundColor: `${tag.color}15`, color: tag.color, borderColor: `${tag.color}35` }}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-medium hover:opacity-80 transition-opacity"
-                                  title={`Filtrer par le tag ${tag.name}`}
-                                >
-                                  <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: tag.color }} />
-                                  <span>{tag.name}</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 space-y-1">
-                      <div className="flex items-center gap-2 text-foreground">
-                        <Phone className="w-3.5 h-3.5 text-muted-foreground" />
-                        {contact.phone}
-                      </div>
-                      {contact.email && (
-                        <div className="flex items-center gap-2 text-muted-foreground">
-                          <Mail className="w-3.5 h-3.5 text-muted-foreground" />
-                          {contact.email}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
-                        {contact.status || 'ACTIVE'}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 text-muted-foreground">
-                      {format(new Date(contact.created_at), 'dd MMM yyyy', { locale: fr })}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <button 
-                        onClick={() => {
-                          setEditingContact(contact)
-                          setEditName(contact.name || '')
-                          setEditPhone(contact.phone)
-                          setEditEmail(contact.email || '')
-                          setEditSelectedTags(contact.tags ? contact.tags.map(t => t.id) : [])
-                        }}
-                        className="px-3 py-1.5 text-xs font-medium text-[#fe5105] bg-[#fe5105]/10 rounded-md hover:bg-[#fe5105]/20 transition-colors"
-                      >
-                        Éditer
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
-
-      {/* CREATE MODAL */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-card rounded-2xl shadow-xl p-6">
-            <h2 className="text-xl font-bold text-foreground mb-6">Ajouter un contact</h2>
-            <form onSubmit={handleCreateContact} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-foreground mb-1">Nom complet</label>
-                <input 
-                  type="text" 
-                  value={newName}
-                  onChange={e => setNewName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
-                  placeholder="Nom complet"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-foreground mb-1">Numéro WhatsApp *</label>
-                <input 
-                  type="tel" 
-                  required
-                  value={newPhone}
-                  onChange={e => setNewPhone(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
-                  placeholder="+2250102030405"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-foreground mb-1">Adresse email</label>
-                <input 
-                  type="email" 
-                  value={newEmail}
-                  onChange={e => setNewEmail(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm"
-                  placeholder="email@domaine.com"
-                />
-              </div>
-
-              {availableTags.length > 0 && (
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5 flex items-center gap-1.5">
-                    <TagIcon className="w-3.5 h-3.5 text-muted-foreground" />
-                    <span>Tags du contact</span>
-                  </label>
-                  <div className="flex flex-wrap gap-1.5 p-2 rounded-xl border border-border bg-muted/20">
-                    {availableTags.map((tag) => {
-                      const isSelected = newSelectedTags.includes(tag.id)
-                      return (
-                        <button
-                          key={tag.id}
-                          type="button"
-                          onClick={() => {
-                            setNewSelectedTags(prev => 
-                              isSelected ? prev.filter(id => id !== tag.id) : [...prev, tag.id]
-                            )
-                          }}
-                          style={{
-                            backgroundColor: isSelected ? tag.color : `${tag.color}15`,
-                            color: isSelected ? '#ffffff' : tag.color,
-                            borderColor: `${tag.color}35`,
-                          }}
-                          className={cn(
-                            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-all border',
-                            isSelected && 'font-semibold shadow-xs'
-                          )}
-                        >
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: isSelected ? '#ffffff' : tag.color }}
-                          />
-                          <span>{tag.name}</span>
-                          {isSelected && <Check className="w-3 h-3 ml-0.5" />}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-              
-              <div className="pt-4 flex justify-end gap-3">
-                <button 
-                  type="button" 
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-foreground bg-secondary hover:bg-slate-200 rounded-lg transition-colors"
-                >
-                  Annuler
-                </button>
-                <button 
-                  type="submit" 
-                  disabled={creating}
-                  className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors disabled:opacity-50"
-                >
-                  {creating && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Enregistrer
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+          <div ref={end} />
+        </>
       )}
-      {/* EDIT MODAL */}
-      {editingContact && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md bg-card rounded-2xl shadow-xl p-6 border border-border">
-            <h2 className="text-xl font-bold text-foreground mb-6">Modifier le contact</h2>
-            <form onSubmit={handleUpdateContact} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-foreground mb-1">Nom complet</label>
-                <input 
-                  type="text" 
-                  value={editName}
-                  onChange={e => setEditName(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border bg-input focus:outline-none focus:ring-2 focus:ring-[#fe5105] focus:border-[#fe5105] text-sm text-foreground"
-                  placeholder="Nom complet"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-foreground mb-1">Numéro WhatsApp *</label>
-                <input 
-                  type="tel" 
-                  required
-                  value={editPhone}
-                  onChange={e => setEditPhone(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border bg-input focus:outline-none focus:ring-2 focus:ring-[#fe5105] focus:border-[#fe5105] text-sm text-foreground"
-                  placeholder="+2250102030405"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-foreground mb-1">Adresse email</label>
-                <input 
-                  type="email" 
-                  value={editEmail}
-                  onChange={e => setEditEmail(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-border bg-input focus:outline-none focus:ring-2 focus:ring-[#fe5105] focus:border-[#fe5105] text-sm text-foreground"
-                  placeholder="email@domaine.com"
-                />
-              </div>
 
-              {availableTags.length > 0 && (
-                <div>
-                  <label className="block text-sm font-medium text-foreground mb-1.5 flex items-center gap-1.5">
-                    <TagIcon className="w-3.5 h-3.5 text-muted-foreground" />
-                    <span>Tags du contact</span>
-                  </label>
-                  <div className="flex flex-wrap gap-1.5 p-2 rounded-xl border border-border bg-muted/20">
-                    {availableTags.map((tag) => {
-                      const isSelected = editSelectedTags.includes(tag.id)
-                      return (
-                        <button
-                          key={tag.id}
-                          type="button"
-                          onClick={() => {
-                            setEditSelectedTags(prev => 
-                              isSelected ? prev.filter(id => id !== tag.id) : [...prev, tag.id]
-                            )
-                          }}
-                          style={{
-                            backgroundColor: isSelected ? tag.color : `${tag.color}15`,
-                            color: isSelected ? '#ffffff' : tag.color,
-                            borderColor: `${tag.color}35`,
-                          }}
-                          className={cn(
-                            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium transition-all border',
-                            isSelected && 'font-semibold shadow-xs'
-                          )}
-                        >
-                          <span
-                            className="w-1.5 h-1.5 rounded-full shrink-0"
-                            style={{ backgroundColor: isSelected ? '#ffffff' : tag.color }}
-                          />
-                          <span>{tag.name}</span>
-                          {isSelected && <Check className="w-3 h-3 ml-0.5" />}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
+      <AnimatePresence>
+        {picked.length > 0 && (
+          <motion.div initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 24 }} transition={{ type: 'spring', duration: 0.34, bounce: 0 }} className="fixed inset-x-0 bottom-24 z-30 flex justify-center px-4 lg:bottom-6 lg:left-56">
+            <div className="flex items-center gap-0.5 rounded-full bg-foreground p-1.5 pl-2 text-background shadow-float [&_button]:text-background [&_button:hover]:bg-background/12">
+              <button type="button" aria-label="Tout désélectionner" onClick={() => setPicked([])} className="press flex size-9 items-center justify-center rounded-full"><X className="size-4" /></button>
+              <span className="mr-2 text-[14px] font-medium tabular-nums" role="status">{formatNumber(picked.length)}</span>
+              {isOperator && (
+                <Menu side="top" trigger={<button type="button" className="press flex h-9 items-center gap-2 rounded-full px-3 text-[13.5px] font-medium"><Icon name="tag" size={18} /><span className="max-sm:sr-only">Étiqueter</span></button>}>
+                  {tags.map((t) => <MenuItem key={t.id} checked={picked.every((id) => items?.find((c) => c.id === id)?.tags.some((x) => x.id === t.id))} onClick={() => void label(t)}><span className="size-2.5 rounded-full" style={{ background: t.color }} />{t.name}</MenuItem>)}
+                  {tags.length > 0 && <MenuSeparator />}
+                  <MenuItem onClick={() => setDialog('tags')}><Icon name="add" size={18} />Nouvelle étiquette</MenuItem>
+                </Menu>
               )}
-              
-              <div className="pt-4 flex justify-end gap-3">
-                <button 
-                  type="button" 
-                  onClick={() => setEditingContact(null)}
-                  className="px-4 py-2 text-sm font-medium text-foreground bg-secondary hover:bg-black/5 dark:hover:bg-white/5 rounded-lg transition-colors border border-border"
-                >
-                  Annuler
-                </button>
-                <button 
-                  type="submit" 
-                  disabled={updating}
-                  className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#fe5105] hover:bg-[#fe5105]/90 rounded-lg transition-colors disabled:opacity-50"
-                >
-                  {updating && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Mettre à jour
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
+              {isManager && (
+                <>
+                  <button type="button" onClick={() => (picked.length > 100 ? notify.info('Trop de contacts', 'Au-delà de 100, posez une étiquette puis choisissez-la dans la diffusion.') : router.push(`/dashboard/campaigns/new?contacts=${picked.join(',')}`))} className="press flex h-9 items-center gap-2 rounded-full px-3 text-[13.5px] font-medium"><Icon name="broadcast" size={18} /><span className="max-sm:sr-only">Diffuser</span></button>
+                  <button type="button" aria-label="Supprimer" onClick={() => setDialog('delete')} className="press flex size-9 items-center justify-center rounded-full"><Icon name="trash" size={18} /></button>
+                </>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <Sheet open={Boolean(open)} onOpenChange={() => setOpen(null)} title="" className="[&>div:nth-child(2)]:p-0" footer={open && <Link href={`/dashboard/inbox?to=${open.phone}`} className={buttonClass('default', 'default', 'w-full')}><Icon name="chat" size={18} />Écrire</Link>}>
+        {open && (
+          <ContactPanel
+            key={open.id}
+            organizationId={organizationId}
+            contact={open}
+            phone={open.phone}
+            name={isNamed(open) ? open.name : null}
+            onRename={async (name) => {
+              try {
+                await api('/api/contacts', organizationId, { body: { contacts: [{ phone: open.phone, name }] } })
+                setOpen({ ...open, name })
+                void refreshOne(open.id)
+              } catch (e: any) {
+                notify.failed(e.message)
+              }
+            }}
+            onChanged={() => void refreshOne(open.id)}
+            onDeleted={() => {
+              setOpen(null)
+              void load()
+            }}
+          />
+        )}
+      </Sheet>
+      {organizationId && dialog === 'add' && <AddContact organizationId={organizationId} code={code} onClose={() => setDialog(null)} onDone={() => { setDialog(null); void load() }} />}
+      {organizationId && <ImportContacts key={code} organizationId={organizationId} open={dialog === 'import'} onOpenChange={(o) => setDialog(o ? 'import' : null)} countryCode={code} tags={tags.map((t) => t.name)} onDone={() => { void load(); void loadTags() }} />}
+      <ManageTags organizationId={organizationId} tags={tags} open={dialog === 'tags'} onOpenChange={(o) => setDialog(o ? 'tags' : null)} onChanged={() => { void loadTags(); void load() }} />
+      <Confirm open={dialog === 'delete'} onOpenChange={() => setDialog(null)} title={`Supprimer ${plural(picked.length, 'contact')} ?`} description="Leurs fiches, notes et étiquettes seront effacées. Vos conversations restent." action="Supprimer" loading={busy} onConfirm={() => void remove()} />
+    </Page>
+  )
+}
+
+function AddContact({ organizationId, code, onClose, onDone }: { organizationId: string; code: string; onClose: () => void; onDone: () => void }) {
+  const [phone, setPhone] = useState(code && `+${code} `)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const digits = phone.replace(/\D/g, '').replace(/^00/, '')
+  const valid = digits.length >= 10 && digits.length <= 15
+  const save = async () => {
+    if (!valid || busy) return
+    setBusy(true)
+    try {
+      const { added } = await api('/api/contacts', organizationId, { body: { contacts: [{ phone: digits, name }] } })
+      notify.done(added ? 'Contact ajouté' : 'Contact déjà connu, mis à jour')
+      onDone()
+    } catch (e: any) {
+      notify.failed(e.message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog open onOpenChange={onClose} title="Nouveau contact" className="max-w-sm" footer={<Button loading={busy} disabled={!valid} onClick={() => void save()}>Ajouter</Button>}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void save() }}>
+        <Field label="Numéro WhatsApp" hint={valid ? formatPhone(digits) : 'Avec l’indicatif du pays'}><Input autoFocus type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+237 6 90 00 00 00" /></Field>
+        <Field label="Nom"><Input value={name} maxLength={120} onChange={(e) => setName(e.target.value)} placeholder="Awa Ndiaye" /></Field>
+        <button type="submit" className="sr-only" tabIndex={-1}>Ajouter</button>
+      </form>
+    </Dialog>
   )
 }

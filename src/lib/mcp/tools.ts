@@ -1,3 +1,4 @@
+import { saveContacts, tagContacts } from '@/lib/contacts'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkQuota, getSubscriptionState } from '@/lib/quota'
@@ -524,30 +525,8 @@ export const TOOLS: McpTool[] = [
       etiquette: z.string().max(40).optional().describe('Étiquette posée sur tous'),
     },
     run: async (a, c) => {
-      const clean = new Map<string, { phone: string; name: string; email?: string }>()
-      const refuses: string[] = []
-      for (const x of a.contacts) {
-        const phone = x.telephone.replace(/\D/g, '')
-        if (phone.length < 8 || phone.length > 15) refuses.push(x.telephone)
-        else clean.set(phone, { phone, name: x.nom?.trim() || phone, email: x.email })
-      }
-      const phones = [...clean.keys()]
-      const known = await rows(mine('contacts', 'id, phone', c).in('phone', phones))
-      const knownPhones = new Map(known.map((k) => [k.phone, k.id]))
-      const fresh = [...clean.values()].filter((x) => !knownPhones.has(x.phone))
-      let created: any[] = []
-      if (fresh.length) {
-        const { data, error } = await supabaseAdmin.from('contacts').insert(fresh.map((x) => ({ ...x, organization_id: c.organizationId }))).select('id')
-        if (error) throw new Error('Contacts non ajoutés')
-        created = data
-      }
-      for (const [phone, contactId] of knownPhones) {
-        const x = clean.get(phone)!
-        const patch = { ...(x.name !== phone && { name: x.name }), ...(x.email && { email: x.email }) }
-        if (Object.keys(patch).length) await supabaseAdmin.from('contacts').update(patch).eq('id', contactId)
-      }
-      if (a.etiquette) await tagContacts([...created.map((x) => x.id), ...known.map((x) => x.id)], a.etiquette, true, c)
-      return { ajoutes: created.length, mis_a_jour: known.length, numeros_refuses: refuses }
+      const r = await saveContacts(c.organizationId, a.contacts.map((x) => ({ phone: x.telephone, name: x.nom, email: x.email })), a.etiquette)
+      return { ajoutes: r.added, mis_a_jour: r.updated, numeros_refuses: r.refused }
     },
   }),
   tool({
@@ -557,7 +536,7 @@ export const TOOLS: McpTool[] = [
     scope: 'whatooz:write',
     minRole: 'AGENT',
     input: { contact_ids: z.array(z.string().uuid()).min(1).max(1000), etiquette: z.string().min(1).max(40), retirer: z.boolean().default(false) },
-    run: async (a, c) => ({ contacts: await tagContacts(a.contact_ids, a.etiquette, !a.retirer, c) }),
+    run: async (a, c) => ({ contacts: await tagContacts(c.organizationId, a.contact_ids, a.etiquette, !a.retirer) }),
   }),
   tool({
     name: 'regler_assistant',
@@ -750,20 +729,3 @@ async function draftFor(campaignId: string, announced: number, c: Connection) {
   return campaign
 }
 
-async function tagContacts(ids: string[], name: string, add: boolean, c: Connection) {
-  const owned = await rows(mine('contacts', 'id', c).in('id', ids))
-  if (!owned.length) throw new Error('Aucun de ces contacts n’existe')
-  const tags = await rows(mine('tags', 'id, name', c))
-  let tag = tags.find((t) => t.name.toLowerCase() === name.trim().toLowerCase())
-  if (!tag) {
-    if (!add) throw new Error('Étiquette inconnue')
-    const { data, error } = await supabaseAdmin.from('tags').insert({ organization_id: c.organizationId, name: name.trim(), color: '#FE5105' }).select('id, name').single()
-    if (error) throw new Error('Étiquette non créée')
-    tag = data
-  }
-  const { error } = add
-    ? await supabaseAdmin.from('contact_tags').upsert(owned.map((o) => ({ contact_id: o.id, tag_id: tag!.id })), { onConflict: 'contact_id,tag_id', ignoreDuplicates: true })
-    : await supabaseAdmin.from('contact_tags').delete().eq('tag_id', tag.id).in('contact_id', owned.map((o) => o.id))
-  if (error) throw new Error('Étiquettes non modifiées')
-  return owned.length
-}
