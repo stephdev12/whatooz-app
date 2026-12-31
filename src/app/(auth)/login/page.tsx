@@ -64,6 +64,9 @@ export default function LoginPage() {
         <Field label="Mot de passe">
           <Input id="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
+        <Link href={email.trim() ? `/forgot?email=${encodeURIComponent(email.trim())}` : '/forgot'} className="block w-fit text-[13px] text-muted-foreground hover:text-foreground">
+          Mot de passe oublié ?
+        </Link>
         {error && (
           <p role="alert" className="text-[14px] text-destructive">
             {error}
