@@ -4,6 +4,7 @@ import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { formatPhone } from '@/lib/format'
 import { markAsTyping, sendTextMessage } from '@/lib/whatsapp/meta-api'
 import { recordOutbound } from '@/lib/whatsapp/outbound'
+import { tell } from '@/lib/push/send'
 import { rateLimit } from '@/lib/rate-limit'
 import { generateAnswer } from './assistant'
 import { readHistory } from './history'
@@ -93,6 +94,8 @@ export async function replyWithAssistant(input: AutoReplyInput): Promise<AutoRep
   } catch (e: any) {
     const reason = String(e?.message || 'Le service IA ne répond pas').slice(0, 300)
     await supabaseAdmin.from('assistant_settings').update({ last_error: reason }).eq('organization_id', organizationId)
+    // Said once, when it stops working: the next failures are the same news
+    if (!settings.last_error) await tell(organizationId, 'alert', { title: 'L’assistant ne répond plus', body: reason, url: '/dashboard/assistant', tag: `assistant-${organizationId}` })
     return { sent: false, reason }
   }
 
@@ -114,6 +117,12 @@ export async function replyWithAssistant(input: AutoReplyInput): Promise<AutoRep
     await supabaseAdmin
       .from('contact_notes')
       .insert({ contact_id: input.contactId, organization_id: organizationId, note_text: `Assistant : ${answer.handoff}` })
+    await tell(organizationId, 'turn', {
+      title: `${conv?.contact_name || formatPhone(input.customerPhone)} attend une personne`,
+      body: answer.handoff,
+      url: `/dashboard/inbox?c=${conversationId}`,
+      tag: conversationId,
+    })
   }
   const text = answer.text || (answer.handoff ? 'Je transmets à l’équipe, une personne vous répond très vite.' : '')
   if (!text) return { sent: false, reason: 'Réponse vide' }

@@ -42,7 +42,7 @@ export default function JoinPage() {
   }
 
   return (
-    <AuthShell title="Rejoindre une équipe" text="Entrez le code que votre administrateur vous a donné.">
+    <AuthShell title="Rejoindre une équipe" text="Entrez le code que votre administrateur vous a donné." mood={error ? 'sad' : undefined}>
       <form onSubmit={submit}>
         <Input
           aria-label="Code d’accès"

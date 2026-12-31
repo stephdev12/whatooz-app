@@ -1,3 +1,4 @@
+import { tell } from '@/lib/push/send'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
@@ -166,6 +167,14 @@ export async function sendDueScheduledMessages(limit = 50) {
       .from('scheduled_messages')
       .update({ status: error ? 'failed' : 'sent', error_message: error })
       .eq('id', id)
+    if (error) {
+      await tell(
+        row.organization_id,
+        'alert',
+        { title: 'Message programmé non envoyé', body: error, url: `/dashboard/inbox?c=${row.conversation_id}`, tag: `scheduled-${id}` },
+        { only: row.created_by }
+      )
+    }
   }
   return { due: due?.length ?? 0, sent }
 }

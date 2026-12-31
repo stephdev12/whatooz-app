@@ -1,6 +1,8 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { getCheckoutStatus, type CheckoutState } from './saspay-api'
 import { triggerEventAutomations } from '@/lib/automations/runtime'
+import { formatMoney } from '@/lib/format'
+import { tell } from '@/lib/push/send'
 
 const PLATFORM_FEE = 0.025 // 2.5 % Whatooz fee on shop sales
 const PERIOD_MS = 30 * 24 * 60 * 60 * 1000
@@ -56,6 +58,12 @@ async function applyOrderPayment(
     .eq('id', tx.order_id)
     .maybeSingle()
   if (!order) return true
+
+  if (paid) {
+    const { data: buyer } = order.contact_id ? await supabaseAdmin.from('contacts').select('name').eq('id', order.contact_id).maybeSingle() : { data: null }
+    const amount = formatMoney(state.amount ?? Number(order.total_amount), order.currency)
+    await tell(order.organization_id, 'sale', { title: `Vente payée, ${amount}`, body: buyer?.name || 'Un client vient de payer sa commande.', url: '/dashboard/orders', tag: `order-${order.id}` })
+  }
 
   // Feeds commerce automations (PAYMENT_SUCCESS / PAYMENT_FAILED triggers)
   await supabaseAdmin.from('commerce_events').insert({

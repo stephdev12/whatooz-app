@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Check } from 'lucide-react'
 import { Activity } from '@/components/home/activity'
+import { DeviceInvite } from '@/components/home/device-invite'
 import { Card, Empty, List, Page, Row, Skeleton } from '@/components/ui/page'
 import { Segmented } from '@/components/ui/segmented'
 import { useAuth } from '@/hooks/use-auth'
@@ -66,6 +67,7 @@ export default function HomePage() {
         />
       }
     >
+      {id && <DeviceInvite organizationId={id} />}
       {error && !data ? (
         <Card>
           <Empty icon="warning" tone="amber" title="Statistiques indisponibles">

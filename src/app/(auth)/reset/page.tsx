@@ -7,6 +7,8 @@ import { AuthShell, authLink } from '@/components/auth/auth-shell'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Field } from '@/components/ui/label'
+import { PasswordInput } from '@/components/ui/password-input'
+import { api } from '@/lib/api'
 import { play } from '@/lib/sound'
 import { createClient } from '@/lib/supabase/client'
 
@@ -18,6 +20,7 @@ export default function ResetPage() {
   const [dead, setDead] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
 
   useEffect(() => setDead(window.location.hash.length < 2), [])
 
@@ -42,7 +45,9 @@ export default function ResetPage() {
     if (error) return fail(error.code === 'same_password' ? 'C’est déjà votre mot de passe. Choisissez-en un autre.' : 'Mot de passe refusé : choisissez-en un plus long.')
     // Whoever knew the old one is signed out
     await auth.signOut({ scope: 'others' })
+    await api('/api/push', null, { method: 'DELETE', body: { all: true } }).catch(() => undefined)
     play('success')
+    setDone(true)
     router.push('/dashboard')
     router.refresh()
   }
@@ -51,6 +56,7 @@ export default function ResetPage() {
     return (
       <AuthShell
         title="Ce lien ne marche plus"
+        mood="sad"
         text="Il a déjà servi ou il a expiré."
         footer={
           <Link href="/forgot" className={authLink}>
@@ -62,10 +68,10 @@ export default function ResetPage() {
   }
 
   return (
-    <AuthShell title="Nouveau mot de passe">
+    <AuthShell title="Nouveau mot de passe" mood={error ? 'sad' : done ? 'happy' : undefined}>
       <form onSubmit={submit} className="space-y-4">
         <Field label="Mot de passe" hint="8 caractères au moins">
-          <Input id="password" type="password" autoComplete="new-password" autoFocus minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <PasswordInput id="password" autoComplete="new-password" autoFocus minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
         {error && (
           <p role="alert" className="text-[14px] text-destructive">

@@ -35,6 +35,17 @@ const OrganizationContext = createContext<OrganizationContextType>({
   refreshOrganizations: async () => {},
 })
 
+/** A notification names its workspace: read once, then removed from the address. */
+function askedOrganization() {
+  const url = new URL(window.location.href)
+  const asked = url.searchParams.get('espace')
+  if (asked) {
+    url.searchParams.delete('espace')
+    window.history.replaceState(window.history.state, '', url)
+  }
+  return asked
+}
+
 export function OrganizationProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
   const [organizations, setOrganizations] = useState<OrganizationMember[]>([])
@@ -67,6 +78,8 @@ export function OrganizationProvider({ children }: { children: React.ReactNode }
       setOrganizations(formattedOrgs)
         
       // Retrieve last active from localStorage or pick the first one
+      const asked = askedOrganization()
+      if (asked && formattedOrgs.some((o) => o.organization_id === asked)) localStorage.setItem('whatooz_active_org', asked)
       const saved = localStorage.getItem('whatooz_active_org')
       if (saved && formattedOrgs.some(o => o.organization_id === saved)) {
         setActiveOrganizationId(saved)

@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { addressOf } from '@/lib/format'
+import { addressOf, plural } from '@/lib/format'
+import { tell } from '@/lib/push/send'
 import { getSubscriptionState } from '@/lib/quota'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
@@ -22,8 +23,8 @@ const PAGE = 1000
 const PARALLEL = 8
 /** Stops before the serverless limit; the scheduler resumes the remaining contacts. */
 const TIME_BUDGET_MS = 45_000
-
-
+/** Contacts from which the start is worth announcing too */
+const LONG_RUN = 200
 
 /** Everyone targeted by a campaign, minus the people who asked not to receive campaigns. */
 export async function resolveRecipients(campaign: {
@@ -150,8 +151,11 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
     failedCount,
     error,
   })
+  const announce = (title: string, body: string) =>
+    tell(organizationId, 'campaign', { title, body, url: '/dashboard/campaigns', tag: `campaign-${campaignId}` })
   const abort = async (error: string) => {
     await finish(campaignId, { status: 'failed', error_message: error })
+    await announce('Diffusion non envoyée', `« ${campaign.name} » : ${error}`)
     return result('failed', 0, 0, error)
   }
 
@@ -196,6 +200,9 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
   } catch (e: any) {
     return abort(e.message)
   }
+
+  // A short one is finished in a moment: its result is enough
+  if (!resume && recipients.length > LONG_RUN) await announce('Diffusion en cours', `« ${campaign.name} » part vers ${plural(everyone.length, 'contact')}.`)
 
   const deliver = async (contact: Recipient) => {
     const components = buildTemplateComponents(template.components, mapping, contact, org?.name || '')
@@ -261,5 +268,8 @@ export async function executeCampaign(campaignId: string, { resume = false } = {
     stats: { total: everyone.length, sent, failed },
     error_message: failed ? lastError : null,
   })
+  await (allFailed
+    ? announce('Diffusion non envoyée', `« ${campaign.name} » : ${lastError}`)
+    : announce('Diffusion envoyée', `« ${campaign.name} » : ${plural(sent, 'message')}${failed ? `, ${plural(failed, 'échec')}` : ''}.`))
   return result(allFailed ? 'failed' : 'completed', sent, failed, lastError || undefined)
 }

@@ -36,11 +36,11 @@ export default function ForgotPage({ searchParams }: { searchParams: Promise<{ e
   )
 
   if (sent) {
-    return <AuthShell title="Regardez vos e-mails" text={<>Si un compte existe pour {email.trim()}, un lien vient de partir. Pensez aux indésirables.</>} footer={back} />
+    return <AuthShell mood="happy" title="Regardez vos e-mails" text={<>Si un compte existe pour {email.trim()}, un lien vient de partir. Pensez aux indésirables.</>} footer={back} />
   }
 
   return (
-    <AuthShell title="Mot de passe oublié" text="Recevez un lien pour en choisir un nouveau." footer={back}>
+    <AuthShell title="Mot de passe oublié" text="Recevez un lien pour en choisir un nouveau." footer={back} mood={error ? 'sad' : undefined}>
       <form onSubmit={submit} className="space-y-4">
         <Field label="E-mail">
           <Input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />

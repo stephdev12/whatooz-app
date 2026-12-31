@@ -182,3 +182,33 @@ test('message statuses never go backwards', async () => {
   assert.equal(await apply('read'), 'read')
   assert.equal(await apply('delivered'), 'read')
 })
+
+test('a notice reaches the people concerned, on every device of theirs', async () => {
+  await db.exec(`insert into push_devices(user_id,endpoint,p256dh,auth,name) values
+    ('${OWNER}','https://fcm.googleapis.com/o1','k','a','Téléphone'),('${OWNER}','https://fcm.googleapis.com/o2','k','a','Ordinateur'),
+    ('${AGENT}','https://fcm.googleapis.com/a1','k','a','Téléphone'),('${STRANGER}','https://fcm.googleapis.com/s1','k','a','Téléphone')`)
+  const all = `array['OWNER','ADMIN','MANAGER','AGENT','VIEWER']`
+  const reached = async (kind, roles = all, only = 'null', except = 'null') =>
+    (await db.query(`select endpoint from notice_devices('${org}','${kind}',${roles},${only},${except}) order by 1`)).rows.map((r) => r.endpoint.slice(-2)).join(' ')
+  assert.equal(await reached('message'), 'a1 o1 o2', 'the team, nobody else')
+  assert.equal(await reached('message', all, `'${AGENT}'`), 'a1', 'the holder alone')
+  assert.equal(await reached('message', all, `'${STRANGER}'`), '', 'someone who left hears nothing')
+  assert.equal(await reached('turn', all, 'null', `'${OWNER}'`), 'a1', 'not the one who did it')
+  assert.equal(await reached('campaign', `array['OWNER','ADMIN','MANAGER']`), 'o1 o2', 'by role')
+  await db.exec(`update organization_members set muted_notices='{message}' where organization_id='${org}' and user_id='${OWNER}'`)
+  assert.equal(await reached('message'), 'a1')
+  assert.equal(await reached('sale'), 'a1 o1 o2', 'the rest still arrives')
+})
+
+test('devices stay on the server, a report is read by those it was written for', async () => {
+  for (const sql of ['select * from push_devices', `insert into push_devices(user_id,endpoint,p256dh,auth,name) values('${OWNER}','x','k','a','n')`, `select * from notice_devices('${org}','message',array['OWNER'])`])
+    assert.match(String((await as(OWNER, sql))?.message), /permission denied/, sql)
+  await db.exec(`insert into reports(organization_id,user_id,for_team,source,title,body) values('${org}','${OWNER}',false,'Claude','Privé','x'),('${org}','${OWNER}',true,'Claude','Équipe','x')`)
+  const titles = async (user) => { const r = await as(user, 'select title from reports order by title'); return Array.isArray(r) ? r.map((x) => x.title).join(' ') : r }
+  assert.equal(await titles(OWNER), 'Privé Équipe')
+  assert.equal(await titles(AGENT), 'Équipe')
+  assert.equal(await titles(STRANGER), 0)
+  assert.equal(await as(AGENT, 'delete from reports'), 0, 'not theirs to delete')
+  assert.match(String((await as(AGENT, `insert into reports(organization_id,user_id,source,title,body) values('${org}','${AGENT}','x','x','x')`))?.message), /permission denied/)
+  assert.equal(await as(OWNER, 'delete from reports'), 2)
+})

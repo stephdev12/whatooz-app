@@ -9,6 +9,7 @@ import {
   useMemo,
 } from 'react'
 import type { User } from '@supabase/supabase-js'
+import { unlink } from '@/lib/push/device'
 import { createClient } from '@/lib/supabase/client'
 
 interface AuthContextType {
@@ -47,6 +48,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [supabase])
 
   const signOut = useCallback(async () => {
+    // The next person on this device must not read these messages
+    await Promise.race([unlink(), new Promise((r) => setTimeout(r, 2500))])
     await supabase.auth.signOut()
     setUser(null)
   }, [supabase])

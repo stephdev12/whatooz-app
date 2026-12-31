@@ -1,6 +1,8 @@
 import { after } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { replyWithAssistant } from '@/lib/ai/auto-reply'
+import { formatPhone } from '@/lib/format'
+import { tell } from '@/lib/push/send'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { markAsRead } from '@/lib/whatsapp/meta-api'
@@ -32,6 +34,17 @@ export function answerIfWaiting(c: { id: string; organization_id: string; contac
   const { contact_id: contactId, phone_number_id: phoneNumberId } = c
   after(() =>
     replyWithAssistant({ organizationId: c.organization_id, conversationId: c.id, contactId, phoneNumberId, customerPhone: c.contact_phone, messageType: 'text' }).catch((e) => console.error('[Assistant] answer after assignment failed', e))
+  )
+}
+
+/** The person who gets a conversation hears about it, unless they took it themselves. */
+export async function tellHolder(c: { id: string; organization_id: string; assigned_user_id: string | null; contact_name: string | null; contact_phone: string }, by?: string) {
+  if (!c.assigned_user_id || c.assigned_user_id === by) return
+  await tell(
+    c.organization_id,
+    'turn',
+    { title: 'Une conversation pour vous', body: c.contact_name || formatPhone(c.contact_phone), url: `/dashboard/inbox?c=${c.id}`, tag: c.id, quiet: true },
+    { only: c.assigned_user_id }
   )
 }
 

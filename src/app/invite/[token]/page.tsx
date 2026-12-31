@@ -36,7 +36,7 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
   }, [url])
 
   if (missing) {
-    return <AuthShell title="Lien non valide" text="Une invitation plus récente l’a peut-être remplacé. Demandez à votre administrateur de vous la renvoyer." />
+    return <AuthShell mood="sad" title="Lien non valide" text="Une invitation plus récente l’a peut-être remplacé. Demandez à votre administrateur de vous la renvoyer." />
   }
   if (!data) return null
 
@@ -61,7 +61,7 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
 
   if (inv.status === 'accepted') {
     return (
-      <AuthShell title={`Vous êtes dans l’équipe ${inv.organization.name}`}>
+      <AuthShell mood="happy" title={`Vous êtes dans l’équipe ${inv.organization.name}`}>
         <Link href="/dashboard/inbox" className={buttonClass('default', 'lg', 'w-full')}>
           Ouvrir les messages
         </Link>
@@ -69,12 +69,13 @@ export default function InvitePage({ params }: { params: Promise<{ token: string
     )
   }
   if (inv.status !== 'pending') {
-    return <AuthShell title={inv.status === 'expired' ? 'Invitation expirée' : 'Invitation annulée'} text="Demandez à votre administrateur de vous en envoyer une nouvelle." />
+    return <AuthShell mood="sad" title={inv.status === 'expired' ? 'Invitation expirée' : 'Invitation annulée'} text="Demandez à votre administrateur de vous en envoyer une nouvelle." />
   }
 
   return (
     <AuthShell
       title={`Rejoindre ${inv.organization.name}`}
+      mood={error ? 'sad' : undefined}
       text={
         <>
           {inv.inviterName ? `${inv.inviterName} vous invite` : 'Vous êtes invité'} comme {ROLES[inv.role] ?? 'membre'}.

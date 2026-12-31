@@ -1,10 +1,12 @@
 import { saveContacts, tagContacts } from '@/lib/contacts'
 import { z } from 'zod'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { answerIfWaiting, holderChange } from '@/lib/conversations/assign'
+import { answerIfWaiting, holderChange, tellHolder } from '@/lib/conversations/assign'
+import { tell } from '@/lib/push/send'
+import { rateLimit } from '@/lib/rate-limit'
 import { createInvitation } from '@/lib/invitations'
 import { checkQuota, getOrganizationPlan, getSubscriptionState } from '@/lib/quota'
-import type { OrgRole } from '@/lib/auth/guard'
+import { hasRole, type OrgRole } from '@/lib/auth/roles'
 import { getActivity, getSituation } from '@/lib/analytics'
 import { updateAutomation } from '@/lib/automations/service'
 import { buildGraph, StepSchema, TRIGGERS } from '@/lib/automations/steps'
@@ -567,7 +569,33 @@ export const TOOLS: McpTool[] = [
         .maybeSingle()
       if (error || !data) throw new Error('Conversation introuvable')
       if (a.confier_a === 'assistant') answerIfWaiting(data)
+      else if (a.confier_a) await tellHolder(data, c.userId)
       return { conversation_id: data.id, statut: data.status, confiee_a: data.assistant_assigned ? 'assistant' : data.assigned_user_id ?? 'personne' }
+    },
+  }),
+  tool({
+    name: 'envoyer_rapport',
+    title: 'Envoyer un rapport',
+    description: 'Range un rapport dans Whatooz › Assistant › Rapports et prévient la personne sur son téléphone. Pour un bilan demandé à l’avance, ou une chose importante à lui dire en son absence. Mise en forme : "## " pour un titre, "- " pour une liste, **gras**.',
+    scope: 'whatooz:write',
+    minRole: 'VIEWER',
+    input: {
+      titre: z.string().trim().min(1).max(80).describe('Court, il sert de titre à la notification'),
+      resume: z.string().trim().min(1).max(200).describe('L’essentiel en une phrase, affiché dans la notification'),
+      texte: z.string().trim().min(1).max(12000),
+      equipe: z.boolean().default(false).describe('true : toute l’équipe le reçoit. Sinon, seulement la personne qui vous a connecté.'),
+    },
+    run: async (a, c) => {
+      if (a.equipe && !hasRole(c.role, 'MANAGER')) throw new Error('Votre rôle ne permet pas d’écrire à toute l’équipe.')
+      if (!(await rateLimit(`report:${c.userId}`, 20, 3600))) throw new Error('Trop de rapports en une heure : regroupez-les.')
+      const { data, error } = await supabaseAdmin
+        .from('reports')
+        .insert({ organization_id: c.organizationId, user_id: c.userId, for_team: a.equipe, source: c.name, title: a.titre, body: a.texte })
+        .select('id')
+        .single()
+      if (error) throw new Error('Rapport non enregistré, réessayez.')
+      const devices = await tell(c.organizationId, 'report', { title: a.titre, body: a.resume, url: `/dashboard/assistant/reports?r=${data.id}`, tag: `report-${data.id}` }, { only: a.equipe ? null : c.userId })
+      return { rapport_id: data.id, appareils_prevenus: devices, ...(!devices && { note: 'Aucun appareil prévenu : les notifications s’activent dans Whatooz › Réglages › Notifications.' }) }
     },
   }),
   tool({

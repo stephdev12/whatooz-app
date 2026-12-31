@@ -10,6 +10,7 @@ import { parseInboundMessage } from '@/lib/whatsapp/inbound/parse'
 import { amendMessage, storeInboundMessage } from '@/lib/whatsapp/inbound/store'
 import { applyAccountUpdate, applyPreferences, keepEvent, readEvent } from '@/lib/whatsapp/inbound/sync'
 import { reactToMessage } from '@/lib/whatsapp/inbound/react'
+import { tellMessage } from '@/lib/whatsapp/inbound/tell'
 import { tick } from '@/lib/scheduler'
 
 export const dynamic = 'force-dynamic'
@@ -61,6 +62,7 @@ export async function POST(request: NextRequest) {
 
   let failed = false
   const reactions: (() => Promise<void>)[] = []
+  const news: (() => Promise<unknown>)[] = []
 
   for (const { entry, change } of (body.entry ?? []).flatMap((entry: any) => (entry.changes ?? []).map((change: any) => ({ entry, change })))) {
     const value = change.value ?? {}
@@ -119,7 +121,10 @@ export async function POST(request: NextRequest) {
         }
         const message = parseInboundMessage(raw, value, change.field)
         const stored = message && (await storeInboundMessage(organizationId, phoneNumberId, message))
-        if (stored) reactions.push(() => reactToMessage(stored, message))
+        if (stored) {
+          news.push(() => tellMessage(stored, message))
+          reactions.push(() => reactToMessage(stored, message))
+        }
       } catch (e) {
         console.error(`[Webhook] message ${raw.id} not stored`, e)
         failed = true
@@ -139,6 +144,8 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // Phones ring at once, automatic answers may take a few seconds
+  after(() => Promise.all(news.map((send) => send())))
   after(async () => {
     for (const react of reactions) await react().catch((e) => console.error('[Webhook] reaction failed', e))
     await tick().catch((e) => console.error('[Webhook] scheduler failed', e))

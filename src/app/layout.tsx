@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
 import { Inter } from 'next/font/google'
+import { Pwa } from '@/components/pwa'
 import { ThemeProvider } from '@/components/theme-provider'
 import { Toaster } from 'sonner'
 
@@ -45,12 +46,11 @@ export const metadata: Metadata = {
       }
     ]
   },
-  icons: {
-    icon: '/favicon.svg',
-    shortcut: '/favicon.svg',
-    apple: '/logo_white.png',
-  }
+  appleWebApp: { capable: true, title: 'Whatooz', statusBarStyle: 'default' },
 }
+
+/** Runs before React: the browser may offer the installation while the page is still loading. */
+const CATCH_INSTALL = `addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__install=e;dispatchEvent(new Event('whatooz:install'))});addEventListener('appinstalled',function(){window.__install=null;dispatchEvent(new Event('whatooz:install'))})`
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -58,10 +58,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <link rel="preconnect" href="https://api.fontshare.com" crossOrigin="" />
         <link href="https://api.fontshare.com/v2/css?f[]=switzer@500,600,700&display=swap" rel="stylesheet" />
+        <script dangerouslySetInnerHTML={{ __html: CATCH_INSTALL }} />
       </head>
       <body className="min-h-dvh bg-background text-foreground antialiased" suppressHydrationWarning>
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
           {children}
+          <Pwa />
           <Toaster
             position="top-center"
             toastOptions={{
