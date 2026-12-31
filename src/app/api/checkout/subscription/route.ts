@@ -4,6 +4,7 @@ import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { createCheckoutSession } from '@/lib/payments/saspay-api'
 import { getPlanDefinition, normalizePlanCode } from '@/lib/plans'
+import { siteUrl } from '@/lib/site'
 
 export async function POST(req: Request) {
   try {
@@ -54,7 +55,6 @@ export async function POST(req: Request) {
     }
 
     // 4. Create the SasPay hosted checkout, then record it for reconciliation
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
     const session = await createCheckoutSession({
       amount: plan.price_fcfa,
       currency: 'XOF',
@@ -62,7 +62,7 @@ export async function POST(req: Request) {
       customer_email: user.email || 'client@whatooz.com',
       customer_name: user.user_metadata?.full_name || 'Client',
       metadata: { type: 'subscription', organization_id, plan_id: plan.id },
-      return_url: `${appUrl}/dashboard/settings/billing?status=success`,
+      return_url: `${siteUrl(req)}/dashboard/settings/billing?status=success`,
     })
 
     const { error: recordError } = await supabaseAdmin.from('subscription_checkouts').insert({

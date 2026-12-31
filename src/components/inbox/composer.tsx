@@ -371,7 +371,7 @@ function ProductPicker({ organizationId, onPick }: { organizationId: string; onP
 function FormPicker({ organizationId, onPick }: { organizationId: string; onPick: (f: { id: string; name: string; body_text: string | null }) => void }) {
   const [forms, setForms] = useState<{ id: string; name: string; body_text: string | null }[] | null>(null)
   useEffect(() => {
-    void createClient().from('whatsapp_flows').select('id, name, body_text').eq('organization_id', organizationId).eq('status', 'PUBLISHED').order('updated_at', { ascending: false }).then(({ data }) => setForms(data ?? []))
+    void createClient().from('whatsapp_flows').select('id, name, body_text:flow_json->_ui_meta->>body_text').eq('organization_id', organizationId).eq('status', 'PUBLISHED').order('updated_at', { ascending: false }).then(({ data }) => setForms(data ?? []))
   }, [organizationId])
   if (!forms) return <Skeleton className="h-32 rounded-2xl" />
   if (!forms.length)
