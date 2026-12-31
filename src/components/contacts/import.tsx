@@ -9,9 +9,10 @@ import { Field } from '@/components/ui/label'
 import { api } from '@/lib/api'
 import { formatPhone, plural } from '@/lib/format'
 import { notify } from '@/lib/notify'
+import { international } from '@/lib/phone'
 import { play } from '@/lib/sound'
 import { cn } from '@/lib/utils'
-import { international, parseContacts, type Row } from './parse'
+import { parseContacts, type Row } from './parse'
 
 /** Brings in an address book: drop the file, check, done. */
 export function ImportContacts({ organizationId, open, onOpenChange, countryCode, tags, onDone }: { organizationId: string; open: boolean; onOpenChange: (open: boolean) => void; countryCode: string; tags: string[]; onDone: () => void }) {

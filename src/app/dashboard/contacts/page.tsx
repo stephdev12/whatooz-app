@@ -25,6 +25,7 @@ import { api } from '@/lib/api'
 import { downloadCsv } from '@/lib/csv'
 import { formatDay, formatNumber, formatPhone, plural } from '@/lib/format'
 import { notify } from '@/lib/notify'
+import { countryCode } from '@/lib/phone'
 import { play } from '@/lib/sound'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
@@ -115,7 +116,7 @@ export default function ContactsPage() {
     void loadTags()
     if (!organizationId) return
     // Numbers written without a country are most likely from the shop's own
-    void api('/api/whatsapp/numbers', organizationId).then(({ numbers }) => setCode(formatPhone(numbers[0]?.display_phone_number).match(/^\+(\d+) /)?.[1] ?? ''), () => {})
+    void api('/api/whatsapp/numbers', organizationId).then(({ numbers }) => setCode(countryCode(numbers[0]?.display_phone_number)), () => {})
   }, [loadTags, organizationId])
 
   const refreshOne = async (id: string) => {

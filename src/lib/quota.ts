@@ -4,17 +4,7 @@ import { isPlatformAdmin } from '@/lib/admin'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { TRIAL_DAYS, TRIAL_PLAN_CODE } from '@/lib/plans'
 
-export type QuotaType =
-  | 'agents'
-  | 'team_members'
-  | 'ai_agents'
-  | 'automations'
-  | 'whatsapp_numbers'
-  | 'campaigns'
-  | 'scheduled_campaigns'
-  | 'integrations'
-  | 'ai_routing'
-  | 'messages'
+export type QuotaType = 'team_members' | 'automations' | 'whatsapp_numbers' | 'campaigns' | 'scheduled_campaigns'
 
 export interface QuotaCheckResult {
   allowed: boolean
@@ -119,199 +109,34 @@ export async function getOrganizationPlan(organizationId: string): Promise<{
   }
 }
 
-/**
- * Vérifie si une action ou un quota est autorisé pour l'organisation selon son niveau d'abonnement.
- */
-export async function checkQuota(
-  organizationId: string,
-  quotaType: QuotaType
-): Promise<QuotaCheckResult> {
-  const supabase = await createClient()
+const COUNTED = {
+  team_members: { table: 'organization_members', limit: 'users', what: 'personnes' },
+  whatsapp_numbers: { table: 'whatsapp_config', limit: 'whatsappNumbers', what: 'numéros WhatsApp' },
+  automations: { table: 'automations', limit: 'activeAutomations', what: 'automatisations actives' },
+} as const
 
-  // Le Super Admin de la plateforme n'a AUCUNE restriction de quota
-  const { data: { user } } = await supabase.auth.getUser()
-  if (user && isPlatformAdmin(user.email)) {
-    return {
-      allowed: true,
-      current: 0,
-      max: 999999,
-      planCode: 'enterprise',
-      planName: 'Super Admin (Illimité)',
-    }
-  }
-
+/** Whether the workspace's plan allows one more of something, or a feature. */
+export async function checkQuota(organizationId: string, quotaType: QuotaType): Promise<QuotaCheckResult> {
   const { plan, status } = await getOrganizationPlan(organizationId)
-
+  const about = { planCode: plan.code, planName: plan.name }
   // Trial over and no paid plan: everything is locked until a plan is chosen
   if (status === 'expired' || status === 'canceled') {
-    return {
-      allowed: false,
-      current: 0,
-      max: 0,
-      planCode: plan.code,
-      planName: plan.name,
-      error: 'Votre essai gratuit est terminé. Choisissez un forfait pour continuer à utiliser Whatooz.',
-    }
+    return { allowed: false, current: 0, max: 0, ...about, error: 'Votre essai gratuit est terminé. Choisissez un forfait pour continuer.' }
   }
-
-  // 1. Vérification des membres d'équipe humains (Utilisateurs)
-  if (quotaType === 'agents' || quotaType === 'team_members') {
-    const { count, error } = await supabaseAdmin
-      .from('organization_members')
-      .select('*', { count: 'exact', head: true })
-      .eq('organization_id', organizationId)
-
-    if (error) {
-      return { allowed: false, error: 'Erreur lors du comptage des membres de l’équipe.' }
-    }
-
-    const current = count ?? 0
-    const max = plan.limits.users
-
-    if (current >= max) {
-      return {
-        allowed: false,
-        current,
-        max,
-        planCode: plan.code,
-        planName: plan.name,
-        error: `Limite de membres atteinte (${current}/${max}) pour le forfait ${plan.name}. Passez au forfait supérieur pour ajouter des collaborateurs.`,
-      }
-    }
-
-    return { allowed: true, current, max, planCode: plan.code, planName: plan.name }
-  }
-
-  // 2. Vérification des Agents IA
-  if (quotaType === 'ai_agents') {
-    const { count, error } = await supabaseAdmin
-      .from('ai_agents')
-      .select('*', { count: 'exact', head: true })
-      .eq('organization_id', organizationId)
-
-    if (error) {
-      return { allowed: false, error: 'Erreur lors de la vérification des agents IA.' }
-    }
-
-    const current = count ?? 0
-    const max = plan.limits.aiAgents
-
-    if (current >= max) {
-      return {
-        allowed: false,
-        current,
-        max,
-        planCode: plan.code,
-        planName: plan.name,
-        error: `Limite d'agents IA atteinte (${current}/${max}) pour le forfait ${plan.name}. Passez au forfait supérieur pour configurer davantage d'agents.`,
-      }
-    }
-
-    return { allowed: true, current, max, planCode: plan.code, planName: plan.name }
-  }
-
-  // 3. Vérification des Automatisations ACTIVES
-  if (quotaType === 'automations') {
-    const { count, error } = await supabaseAdmin
-      .from('automations')
-      .select('*', { count: 'exact', head: true })
-      .eq('organization_id', organizationId)
-      .eq('is_active', true)
-
-    if (error) {
-      return { allowed: false, error: 'Erreur lors de la vérification des automatisations.' }
-    }
-
-    const current = count ?? 0
-    const max = plan.limits.activeAutomations
-
-    if (current >= max) {
-      return {
-        allowed: false,
-        current,
-        max,
-        planCode: plan.code,
-        planName: plan.name,
-        error: `Limite d'automatisations actives atteinte (${current}/${max}) pour le forfait ${plan.name}. Mettez à niveau votre abonnement pour activer plus de flux.`,
-      }
-    }
-
-    return { allowed: true, current, max, planCode: plan.code, planName: plan.name }
-  }
-
-  // 4. Vérification des Campagnes Marketing (Broadcasts)
-  if (quotaType === 'campaigns') {
-    if (plan.features.campaigns === 'none') {
-      return {
-        allowed: false,
-        planCode: plan.code,
-        planName: plan.name,
-        error: `Les campagnes de diffusion WhatsApp ne sont pas disponibles sur le forfait Free. Passez au forfait Starter (5 000 FCFA/mois) pour envoyer des campagnes.`,
-      }
-    }
-
-    return { allowed: true, planCode: plan.code, planName: plan.name }
-  }
-
-  // 5. Vérification des Campagnes Programmées / Récurrentes
+  if (quotaType === 'campaigns') return plan.features.campaigns ? { allowed: true, ...about } : { allowed: false, ...about, error: 'Les diffusions sont comprises à partir du forfait Starter.' }
   if (quotaType === 'scheduled_campaigns') {
-    if (!plan.features.scheduledCampaigns) {
-      return {
-        allowed: false,
-        planCode: plan.code,
-        planName: plan.name,
-        error: `La programmation de campagnes marketing est disponible à partir du forfait Growth (15 000 FCFA/mois).`,
-      }
-    }
-
-    return { allowed: true, planCode: plan.code, planName: plan.name }
+    return plan.features.scheduledCampaigns ? { allowed: true, ...about } : { allowed: false, ...about, error: 'La programmation des diffusions est comprise à partir du forfait Growth.' }
   }
 
-  // 6. Vérification du Routage IA multi-fournisseurs (Multi-model routing)
-  if (quotaType === 'ai_routing') {
-    if (!plan.features.multiModelRouting) {
-      return {
-        allowed: false,
-        planCode: plan.code,
-        planName: plan.name,
-        error: `Le routage personnalisé entre plusieurs fournisseurs IA (DeepSeek, OpenAI, Gemini...) est réservé au forfait Business (35 000 FCFA/mois).`,
-      }
-    }
-
-    return { allowed: true, planCode: plan.code, planName: plan.name }
-  }
-
-  // 7. Vérification des Numéros WhatsApp connectés
-  if (quotaType === 'whatsapp_numbers') {
-    const { count, error } = await supabaseAdmin
-      .from('whatsapp_config')
-      .select('*', { count: 'exact', head: true })
-      .eq('organization_id', organizationId)
-
-    if (error) {
-      return { allowed: false, error: 'Erreur lors de la vérification des numéros WhatsApp.' }
-    }
-
-    const current = count ?? 0
-    const max = plan.limits.whatsappNumbers
-
-    if (current >= max) {
-      return {
-        allowed: false,
-        current,
-        max,
-        planCode: plan.code,
-        planName: plan.name,
-        error: `Limite de numéros WhatsApp atteinte (${current}/${max}) pour le forfait ${plan.name}. Passez au forfait supérieur pour connecter des numéros supplémentaires.`,
-      }
-    }
-
-    return { allowed: true, current, max, planCode: plan.code, planName: plan.name }
-  }
-
-  return { allowed: true, planCode: plan.code, planName: plan.name }
+  const { table, limit, what } = COUNTED[quotaType]
+  let query = supabaseAdmin.from(table).select('*', { count: 'exact', head: true }).eq('organization_id', organizationId)
+  if (quotaType === 'automations') query = query.eq('is_active', true)
+  const { count, error } = await query
+  if (error) return { allowed: false, ...about, error: 'Votre forfait n’a pas pu être vérifié. Réessayez.' }
+  const current = count ?? 0
+  const max = plan.limits[limit]
+  return current < max ? { allowed: true, current, max, ...about } : { allowed: false, current, max, ...about, error: `Le forfait ${plan.name} comprend ${max} ${what}. Passez au forfait supérieur pour aller plus loin.` }
 }
-
 
 export interface SubscriptionState {
   locked: boolean

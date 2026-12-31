@@ -1,4 +1,6 @@
+import { countryCode, international } from '@/lib/phone'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 
 export interface CartItemInput {
   id: string
@@ -93,7 +95,7 @@ export function parseCustomer(raw: any): { ok: true; customer: ShopCustomer } | 
   if (!name) return { ok: false, error: 'Nom requis' }
   if (!/^\+?\d{8,15}$/.test(phone)) return { ok: false, error: 'Numéro de téléphone invalide' }
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: 'E-mail invalide' }
-  return { ok: true, customer: { name, phone: phone.replace(/^\+/, ''), email: email || null } }
+  return { ok: true, customer: { name, phone, email: email || null } }
 }
 
 /** Creates the contact (if new), the order and its lines from a validated cart. */
@@ -103,7 +105,10 @@ export async function createShopOrder(input: {
   customer: ShopCustomer
   provider: 'saspay' | 'whatsapp'
 }) {
-  const { organizationId, cart, customer, provider } = input
+  const { organizationId, cart, provider } = input
+  // A local number gets the country code of the shop's own number, or the order would never find its conversation
+  const own = await getWhatsAppConfig<{ display_phone_number: string | null }>({ organizationId, select: 'display_phone_number' })
+  const customer = { ...input.customer, phone: international(input.customer.phone, countryCode(own?.display_phone_number)) }
 
   const { data: existing } = await supabaseAdmin
     .from('contacts')

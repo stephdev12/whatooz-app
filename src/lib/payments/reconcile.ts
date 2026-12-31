@@ -129,6 +129,20 @@ async function applySubscriptionCheckout(
   return true
 }
 
+/** Re-checks one order right away (customer back on the shop). */
+export async function reconcileOrder(orderId: string) {
+  const { data: txs } = await supabaseAdmin
+    .from('payment_transactions')
+    .select('id, order_id, provider_transaction_id')
+    .eq('order_id', orderId)
+    .eq('provider', 'saspay')
+    .eq('status', 'pending')
+    .not('provider_transaction_id', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(3)
+  for (const tx of txs ?? []) await applyOrderPayment(tx, await getCheckoutStatus(tx.provider_transaction_id))
+}
+
 const SUB_COLUMNS = 'id, session_id, organization_id, plan_id, amount'
 
 /** Re-checks the pending subscription checkouts of one organization (billing return page). */

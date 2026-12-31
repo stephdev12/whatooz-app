@@ -1,162 +1,64 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { supabaseAdmin } from '@/lib/supabase/admin'
+import { NextResponse } from 'next/server'
 import { requireOrgMember } from '@/lib/auth/guard'
+import { supabaseAdmin } from '@/lib/supabase/admin'
+import { decrypt } from '@/lib/whatsapp/encryption'
+import { NUMBER_FIELDS } from '@/lib/whatsapp/link-number'
+import { subscribeWabaToApp, verifyPhoneNumber } from '@/lib/whatsapp/meta-api'
 
 export const dynamic = 'force-dynamic'
 
-/**
- * PATCH /api/whatsapp/numbers/[id] — Update phone number label or set as default.
- */
-export async function PATCH(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+type Params = { params: Promise<{ id: string }> }
+
+async function open(request: Request, params: Params['params']) {
+  const g = await requireOrgMember(request, { minRole: 'ADMIN' })
+  if (!g.ok) return { response: g.response }
+  const { id } = await params
+  const { data } = /^[0-9a-f-]{36}$/i.test(id) ? await supabaseAdmin.from('whatsapp_config').select('*').eq('id', id).eq('organization_id', g.ctx.orgId).maybeSingle() : { data: null }
+  return data ? { number: data, orgId: g.ctx.orgId } : { response: NextResponse.json({ error: 'Numéro introuvable' }, { status: 404 }) }
+}
+const update = (id: string, patch: Record<string, unknown>) =>
+  supabaseAdmin.from('whatsapp_config').update({ ...patch, updated_at: new Date().toISOString() }).eq('id', id).select(NUMBER_FIELDS).single()
+
+/** POST — checks the link with Meta: name, quality, and that messages reach us */
+export async function POST(request: Request, { params }: Params) {
+  const o = await open(request, params)
+  if ('response' in o) return o.response
   try {
-    const { id } = await params
-    const supabase = await createClient()
-    const {
-      data: { user },
-    } = await supabase.auth.getUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
-
-    const guard = await requireOrgMember(request, { minRole: 'ADMIN' })
-    if (!guard.ok) return guard.response
-    const organizationId = guard.ctx.orgId
-
-    const body = await request.json()
-    const { phoneLabel, isDefault } = body
-
-    // 1. Verify existence in this organization
-    const { data: targetNumber } = await supabaseAdmin
-      .from('whatsapp_config')
-      .select('*')
-      .eq('id', id)
-      .eq('organization_id', organizationId)
-      .single()
-
-    if (!targetNumber) {
-      return NextResponse.json({ error: 'Numéro introuvable dans cette organisation' }, { status: 404 })
-    }
-
-    // 2. If setting as default, clear default from others
-    if (isDefault) {
-      await supabaseAdmin
-        .from('whatsapp_config')
-        .update({ is_default: false })
-        .eq('organization_id', organizationId)
-    }
-
-    const updates: Record<string, any> = {
-      updated_at: new Date().toISOString(),
-    }
-    if (phoneLabel !== undefined) {
-      updates.phone_label = phoneLabel.trim()
-    }
-    if (isDefault !== undefined) {
-      updates.is_default = !!isDefault
-    }
-
-    const { data: updated, error } = await supabaseAdmin
-      .from('whatsapp_config')
-      .update(updates)
-      .eq('id', id)
-      .select('*')
-      .single()
-
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
-    }
-
-    return NextResponse.json({
-      success: true,
-      number: {
-        id: updated.id,
-        phone_number_id: updated.phone_number_id,
-        display_phone_number: updated.display_phone_number,
-        verified_name: updated.verified_name,
-        phone_label: updated.phone_label,
-        is_default: updated.is_default,
-        quality_rating: updated.quality_rating,
-        status: updated.status,
-      },
-    })
-  } catch (err: any) {
-    console.error('[Numbers PATCH] Error:', err)
-    return NextResponse.json({ error: err.message || 'Erreur interne' }, { status: 500 })
+    const accessToken = decrypt(o.number.access_token_encrypted)
+    const phone = await verifyPhoneNumber({ phoneNumberId: o.number.phone_number_id, accessToken })
+    await subscribeWabaToApp({ wabaId: o.number.waba_id, accessToken })
+    const { data, error } = await update(o.number.id, { display_phone_number: phone.display_phone_number, verified_name: phone.verified_name ?? null, quality_rating: phone.quality_rating ?? null, connected: true })
+    if (error) throw error
+    return NextResponse.json({ number: data })
+  } catch (e: any) {
+    console.error('[Numbers]', e)
+    await update(o.number.id, { connected: false })
+    return NextResponse.json({ error: 'Meta ne répond plus pour ce numéro. Reliez-le de nouveau.' }, { status: 502 })
   }
 }
 
-/**
- * DELETE /api/whatsapp/numbers/[id] — Disconnect a WhatsApp phone number.
- */
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
-  try {
-    const { id } = await params
-    const supabase = await createClient()
-    const {
-      data: { user },
-    } = await supabase.auth.getUser()
-    if (!user) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 })
-    }
+/** PATCH — { label } or { main: true } */
+export async function PATCH(request: Request, { params }: Params) {
+  const o = await open(request, params)
+  if ('response' in o) return o.response
+  const body = await request.json().catch(() => null)
+  const label = typeof body?.label === 'string' ? body.label.trim().slice(0, 40) : ''
+  if (!label && body?.main !== true) return NextResponse.json({ error: 'Rien à modifier' }, { status: 400 })
+  if (body.main === true) await supabaseAdmin.from('whatsapp_config').update({ is_default: false }).eq('organization_id', o.orgId).neq('id', o.number.id)
+  const { data, error } = await update(o.number.id, { ...(label && { phone_label: label }), ...(body.main === true && { is_default: true }) })
+  if (error) return NextResponse.json({ error: 'Numéro non modifié' }, { status: 500 })
+  return NextResponse.json({ number: data })
+}
 
-    const guard = await requireOrgMember(request, { minRole: 'ADMIN' })
-    if (!guard.ok) return guard.response
-    const organizationId = guard.ctx.orgId
-
-    // 1. Verify target number
-    const { data: targetNumber } = await supabaseAdmin
-      .from('whatsapp_config')
-      .select('*')
-      .eq('id', id)
-      .eq('organization_id', organizationId)
-      .single()
-
-    if (!targetNumber) {
-      return NextResponse.json({ error: 'Numéro introuvable' }, { status: 404 })
-    }
-
-    const wasDefault = targetNumber.is_default
-
-    // 2. Delete number from whatsapp_config
-    const { error: deleteError } = await supabaseAdmin
-      .from('whatsapp_config')
-      .delete()
-      .eq('id', id)
-
-    if (deleteError) {
-      return NextResponse.json({ error: deleteError.message }, { status: 500 })
-    }
-
-    // 3. If was default, promote another number to default
-    if (wasDefault) {
-      const { data: remaining } = await supabaseAdmin
-        .from('whatsapp_config')
-        .select('id')
-        .eq('organization_id', organizationId)
-        .order('created_at', { ascending: true })
-        .limit(1)
-
-      if (remaining && remaining.length > 0) {
-        await supabaseAdmin
-          .from('whatsapp_config')
-          .update({ is_default: true })
-          .eq('id', remaining[0].id)
-      }
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: 'Numéro WhatsApp déconnecté avec succès.',
-    })
-  } catch (err: any) {
-    console.error('[Numbers DELETE] Error:', err)
-    return NextResponse.json({ error: err.message || 'Erreur interne' }, { status: 500 })
+/** DELETE — unlinks the number. Conversations are kept. */
+export async function DELETE(request: Request, { params }: Params) {
+  const o = await open(request, params)
+  if ('response' in o) return o.response
+  const { error } = await supabaseAdmin.from('whatsapp_config').delete().eq('id', o.number.id)
+  if (error) return NextResponse.json({ error: 'Numéro non retiré' }, { status: 500 })
+  if (o.number.is_default) {
+    const { data: next } = await supabaseAdmin.from('whatsapp_config').select('id').eq('organization_id', o.orgId).order('created_at').limit(1).maybeSingle()
+    if (next) await update(next.id, { is_default: true })
   }
+  return NextResponse.json({ success: true })
 }

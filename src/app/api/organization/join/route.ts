@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { checkQuota } from '@/lib/quota'
 import { rateLimit } from '@/lib/rate-limit'
 
 export const dynamic = 'force-dynamic'
@@ -54,6 +55,11 @@ export async function POST(request: NextRequest) {
       })
     }
 
+    const quota = await checkQuota(org.id, 'team_members')
+    if (!quota.allowed) {
+      return NextResponse.json({ error: 'Cette équipe est complète. Demandez à son administrateur de changer de forfait.' }, { status: 403 })
+    }
+
     // Add user as AGENT (Operator) by default
     const { error: insertError } = await supabaseAdmin
       .from('organization_members')
@@ -64,7 +70,7 @@ export async function POST(request: NextRequest) {
       })
 
     if (insertError) {
-      return NextResponse.json({ error: insertError.message }, { status: 500 })
+      return NextResponse.json({ error: 'Impossible de rejoindre l’équipe. Réessayez.' }, { status: 500 })
     }
 
     return NextResponse.json({
@@ -74,6 +80,6 @@ export async function POST(request: NextRequest) {
       role: 'AGENT',
     })
   } catch (err: any) {
-    return NextResponse.json({ error: err.message || 'Erreur serveur' }, { status: 500 })
+    return NextResponse.json({ error: 'Impossible de rejoindre l’équipe. Réessayez.' }, { status: 500 })
   }
 }
