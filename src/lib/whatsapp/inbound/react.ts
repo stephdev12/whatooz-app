@@ -96,6 +96,7 @@ export async function reactToMessage(stored: StoredMessage, m: InboundMessage) {
       flowToken: m.flowToken,
       flowResponse: m.flowResponse,
       message: { id: m.wamid, text: m.text, type: m.type },
+      tapped: m.choiceId && m.contextWamid ? { choiceId: m.choiceId, wamid: m.contextWamid } : undefined,
     })
     if (consumed) return
   } catch (e) {

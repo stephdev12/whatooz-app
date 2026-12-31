@@ -182,14 +182,40 @@ async function resumeWait(
 }
 
 /** Atomically claims a wait (prevents double resumes from concurrent webhooks / cron). */
-async function claim(waitId: string) {
+async function claim(waitId: string, from: string[] = ['waiting']) {
   const { data } = await supabaseAdmin
     .from('workflow_waits')
     .update({ status: 'processing' })
     .eq('id', waitId)
-    .eq('status', 'waiting')
+    .in('status', from)
     .select('*')
   return data?.[0] ?? null
+}
+
+/** The question a tapped button belongs to. Its buttons stay in the conversation: they work after a first answer too. */
+async function questionOf(conversationId: string, wamid: string) {
+  const { data } = await supabaseAdmin
+    .from('workflow_waits')
+    .select('id, node_id, automation_id, run_id, steps:context->steps')
+    .eq('conversation_id', conversationId)
+    .eq('kind', 'reply')
+    .order('created_at', { ascending: false })
+    .limit(200)
+  return data?.find((w) => (w.steps as Record<string, any> | null)?.[w.node_id]?.messageId === wamid) ?? null
+}
+
+/** The last question still waiting for an answer. */
+async function openQuestion(conversationId: string) {
+  const { data } = await supabaseAdmin
+    .from('workflow_waits')
+    .select('id, node_id, automation_id, run_id')
+    .eq('conversation_id', conversationId)
+    .eq('kind', 'reply')
+    .eq('status', 'waiting')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  return data
 }
 
 /**
@@ -202,6 +228,8 @@ export async function resumeFromIncoming(input: {
   flowToken?: string | null
   flowResponse?: Record<string, any> | null
   message?: { id?: string; text?: string; type?: string }
+  /** The button tapped, and the message it belongs to */
+  tapped?: { choiceId: string; wamid: string }
 }): Promise<boolean> {
   let wait: any = null
 
@@ -237,25 +265,20 @@ export async function resumeFromIncoming(input: {
     return true
   }
 
-  const { data } = await supabaseAdmin
-    .from('workflow_waits')
-    .select('id, node_id, automation_id')
-    .eq('conversation_id', input.conversationId)
-    .eq('kind', 'reply')
-    .eq('status', 'waiting')
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
+  const asked = input.tapped && (await questionOf(input.conversationId, input.tapped.wamid))
+  const data = asked || (await openQuestion(input.conversationId))
   if (!data) return false
   const { data: automation } = await supabaseAdmin.from('automations').select('nodes, edges').eq('id', data.automation_id).maybeSingle()
   const question = (automation?.nodes as any[] | undefined)?.find((n) => n.id === data.node_id && n.data?.actionType === 'send_choices')
-  const path = question && replyPath(question, (automation!.edges as any[]) ?? [], input.text ?? '')
+  const path = question && replyPath(question, (automation!.edges as any[]) ?? [], input.text ?? '', asked ? input.tapped!.choiceId : undefined)
   // Something else than a choice, with nothing planned for it: the question stays open
   // and the message goes on to the keywords, then to the assistant
   if (path && !path.known && !path.next.length) return false
-  wait = await claim(data.id)
+  wait = await claim(data.id, asked ? ['waiting', 'resumed', 'timeout', 'cancelled'] : undefined)
   if (!wait) return false
   if (path) wait.next_node_ids = path.next
+  // Back to an earlier question: the ones asked since are left behind
+  if (asked) await supabaseAdmin.from('workflow_waits').update({ status: 'cancelled' }).eq('run_id', data.run_id).eq('kind', 'reply').eq('status', 'waiting')
 
   await resumeWait(wait, 'next', (ctx) => {
     ctx.message = input.message ?? { text: input.text }
