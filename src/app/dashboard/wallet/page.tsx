@@ -1,289 +1,158 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
-import { createClient } from '@/lib/supabase/client'
+import { useCallback, useEffect, useState } from 'react'
+import { WithdrawDialog } from '@/components/sales/withdraw'
+import { nameOf, phoneOf } from '@/components/sales/order'
+import { SECTIONS } from '@/components/shell/nav'
+import { Button } from '@/components/ui/button'
+import { Icon } from '@/components/ui/icon'
+import { Card, Chip, Empty, List, Page, Row, Skeleton, SkeletonList } from '@/components/ui/page'
+import { Segmented } from '@/components/ui/segmented'
 import { useOrganization } from '@/hooks/use-organization'
-import { CreditCard, ArrowRightLeft, Clock, CheckCircle, XCircle, Download, Upload } from 'lucide-react'
+import { usePermissions } from '@/hooks/use-permissions'
+import { currencyLabel, formatDateTime, formatMoney, formatNumber, formatPhone } from '@/lib/format'
+import { createClient } from '@/lib/supabase/client'
+
+interface Movement {
+  id: string
+  type: string
+  amount: number
+  direction: 'CREDIT' | 'DEBIT'
+  status: string
+  reference_type: string | null
+  reference_id: string | null
+  created_at: string
+  metadata: { gross_amount?: number; fee_amount?: number } | null
+  /** Customer of the sale, or number of the withdrawal */
+  who?: string
+  why?: string | null
+}
+interface Wallet {
+  id: string
+  available_balance: number
+  pending_balance: number | null
+  currency: string | null
+}
+type Filter = 'all' | 'CREDIT' | 'DEBIT'
+const PAGE = 40
 
 export default function WalletPage() {
   const { activeOrganization } = useOrganization()
-  const supabase = createClient()
-  const [wallet, setWallet] = useState<any>(null)
-  const [transactions, setTransactions] = useState<any[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [isWithdrawing, setIsWithdrawing] = useState(false)
-  const [amount, setAmount] = useState('')
-  const [network, setNetwork] = useState('MTN')
-  const [phone, setPhone] = useState('')
-  const [filter, setFilter] = useState('ALL') // ALL, SALE, PAYMENT, WITHDRAWAL, REFUND, FEE
+  const { isAdmin } = usePermissions()
+  const organizationId = activeOrganization?.id
+  const [wallet, setWallet] = useState<Wallet | null | undefined>()
+  const [items, setItems] = useState<Movement[] | null>(null)
+  const [more, setMore] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [filter, setFilter] = useState<Filter>('all')
+  const [withdrawing, setWithdrawing] = useState(false)
 
-  useEffect(() => {
-    if (!activeOrganization) return
-
-    const loadData = async () => {
-      setIsLoading(true)
-      
-      const { data: wData } = await supabase
-        .from('wallets')
-        .select('*')
-        .eq('organization_id', activeOrganization.id)
-        .maybeSingle()
-
-      setWallet(wData)
-
-      if (wData) {
-        const { data: wHistory } = await supabase
-          .from('wallet_transactions')
-          .select('*')
-          .eq('wallet_id', wData.id)
-          .order('created_at', { ascending: false })
-
-        if (wHistory) {
-          setTransactions(wHistory)
-        }
-      }
-
-      setIsLoading(false)
-    }
-
-    loadData()
-  }, [activeOrganization, supabase])
-
-  const handleWithdrawal = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!wallet || !amount || isNaN(Number(amount)) || Number(amount) <= 0 || !phone) return
-
-    setIsWithdrawing(true)
+  const page = useCallback(
+    async (walletId: string, from: number): Promise<Movement[]> => {
+      const db = createClient()
+      let request = db.from('wallet_transactions').select('id, type, amount, direction, status, reference_type, reference_id, created_at, metadata').eq('wallet_id', walletId).order('created_at', { ascending: false }).order('id').range(from, from + PAGE - 1)
+      if (filter !== 'all') request = request.eq('direction', filter)
+      const { data, error } = await request
+      if (error) throw error
+      const ids = (type: string) => data.filter((m) => m.reference_type === type && m.reference_id).map((m) => m.reference_id)
+      const [orders, withdrawals] = await Promise.all([
+        ids('order').length ? db.from('orders').select('id, customer_phone, metadata, contacts(name, phone)').in('id', ids('order')) : { data: [] },
+        ids('withdrawal').length ? db.from('withdrawals').select('id, destination_phone, failure_reason').in('id', ids('withdrawal')) : { data: [] },
+      ])
+      const about = new Map<string, Pick<Movement, 'who' | 'why'>>()
+      for (const o of (orders.data ?? []) as any[]) about.set(o.id, { who: nameOf(o) || formatPhone(phoneOf(o)) })
+      for (const w of (withdrawals.data ?? []) as any[]) about.set(w.id, { who: formatPhone(w.destination_phone), why: w.failure_reason })
+      return data.map((m) => ({ ...m, ...about.get(m.reference_id) }))
+    },
+    [filter]
+  )
+  const load = useCallback(async () => {
+    if (!organizationId) return
+    setFailed(false)
     try {
-      const res = await fetch('/api/wallet/withdraw', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-organization-id': activeOrganization!.id
-        },
-        body: JSON.stringify({ amount: Number(amount), method: network, phone })
-      })
-
-      if (res.ok) {
-        setAmount('')
-        setPhone('')
-        
-        // Reload
-        const { data: wData } = await supabase
-          .from('wallets')
-          .select('*')
-          .eq('organization_id', activeOrganization!.id)
-          .maybeSingle()
-        setWallet(wData)
-
-        if (wData) {
-          const { data: wHistory } = await supabase
-            .from('wallet_transactions')
-            .select('*')
-            .eq('wallet_id', wData.id)
-            .order('created_at', { ascending: false })
-          setTransactions(wHistory || [])
-        }
-      } else {
-        const data = await res.json()
-        alert(`Erreur: ${data.error || 'Demande de retrait échouée'}`)
-      }
-    } catch (err) {
-      console.error(err)
+      const { data, error } = await createClient().from('wallets').select('id, available_balance, pending_balance, currency').eq('organization_id', organizationId).maybeSingle()
+      if (error) throw error
+      setWallet(data)
+      const list = data ? await page(data.id, 0) : []
+      setItems(list)
+      setMore(list.length === PAGE)
+    } catch {
+      setFailed(true)
     }
-    setIsWithdrawing(false)
+  }, [organizationId, page])
+  useEffect(() => void load(), [load])
+
+  const next = async () => {
+    const list = await page(wallet!.id, items!.length).catch(() => null)
+    if (!list) return
+    setItems((all) => [...all!, ...list.filter((m) => !all!.some((x) => x.id === m.id))])
+    setMore(list.length === PAGE)
   }
 
-  const availableBalance = wallet ? wallet.available_balance : 0
-  const pendingBalance = wallet ? wallet.pending_balance : 0
-  const currency = wallet ? wallet.currency : 'XOF'
-
-  const filteredTransactions = filter === 'ALL' 
-    ? transactions 
-    : transactions.filter(t => t.type === filter)
-
+  const balance = Number(wallet?.available_balance ?? 0)
+  const pending = Number(wallet?.pending_balance ?? 0)
   return (
-    <div className="flex h-[calc(100dvh-4rem)] flex-col gap-6 p-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground">Portefeuille</h1>
-          <p className="text-sm text-muted-foreground">Gérez vos revenus générés via SasPay et demandez des retraits.</p>
-        </div>
-      </div>
-
-      {isLoading ? (
-        <div className="flex-1 rounded-2xl border border-border bg-card shadow-sm flex items-center justify-center p-6">
-          <div className="text-muted-foreground">Chargement...</div>
-        </div>
+    <Page title={SECTIONS.sales.label} tabs={[...SECTIONS.sales.tabs]} tab="wallet">
+      {failed ? (
+        <Empty icon="warning" title="Solde indisponible" action={<Button onClick={() => void load()}>Réessayer</Button>} />
       ) : (
-        <div className="flex flex-col gap-6 flex-1 overflow-hidden">
-          {/* Top section: Balance and Action */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 shrink-0">
-            {/* Balance Card */}
-            <div className="rounded-2xl border border-border bg-card shadow-sm p-6 flex flex-col justify-center">
-              <div className="flex items-center gap-3 mb-2">
-                <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-lg flex items-center justify-center">
-                  <CreditCard className="w-5 h-5" />
-                </div>
-                <div className="flex flex-col">
-                  <h2 className="text-sm font-medium text-muted-foreground">Solde disponible</h2>
-                  <div className="text-4xl font-bold text-foreground mt-1">
-                    {Number(availableBalance).toLocaleString('fr-FR')} {currency}
-                  </div>
-                </div>
-              </div>
-              <div className="mt-4 pt-4 border-t border-border flex justify-between">
-                <span className="text-sm text-muted-foreground">En attente</span>
-                <span className="text-sm font-medium text-foreground">{Number(pendingBalance).toLocaleString('fr-FR')} {currency}</span>
-              </div>
-            </div>
-
-            {/* Withdraw Action Card */}
-            <div className="rounded-2xl border border-border bg-card shadow-sm p-6 flex flex-col justify-center">
-              <h2 className="text-sm font-medium text-foreground mb-4">Demander un retrait</h2>
-              <form onSubmit={handleWithdrawal} className="flex flex-col gap-3">
-                <div className="flex gap-3">
-                  <div className="flex-1 space-y-1">
-                    <label className="text-xs text-muted-foreground">Montant ({currency})</label>
-                    <input
-                      type="number"
-                      min="1000"
-                      max={availableBalance}
-                      step="100"
-                      value={amount}
-                      onChange={(e) => setAmount(e.target.value)}
-                      placeholder="Ex: 50000"
-                      className="w-full px-3 py-2 bg-background border border-border rounded-lg text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-shadow"
-                      required
-                    />
-                  </div>
-                  <div className="flex-1 space-y-1">
-                    <label className="text-xs text-muted-foreground">Réseau</label>
-                    <select
-                      value={network}
-                      onChange={(e) => setNetwork(e.target.value)}
-                      className="w-full px-3 py-2 bg-background border border-border rounded-lg text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-shadow"
-                    >
-                      <option value="MTN">MTN Mobile Money</option>
-                      <option value="Orange">Orange Money</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="flex gap-3 items-end">
-                  <div className="flex-1 space-y-1">
-                    <label className="text-xs text-muted-foreground">Numéro de téléphone</label>
-                    <input
-                      type="text"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="Ex: 2376XXXXXXXX"
-                      className="w-full px-3 py-2 bg-background border border-border rounded-lg text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-shadow"
-                      required
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={isWithdrawing || !amount || Number(amount) > availableBalance || Number(amount) <= 0 || !phone}
-                    className="flex items-center justify-center h-[38px] px-6 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-                  >
-                    {isWithdrawing ? 'En cours...' : 'Retirer'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-
-          {/* History Section */}
-          <div className="flex-1 rounded-2xl border border-border bg-card shadow-sm flex flex-col overflow-hidden">
-            <div className="p-4 border-b border-border flex justify-between items-center bg-muted/20">
-              <h2 className="text-sm font-medium text-foreground">Historique des transactions</h2>
-              <div className="flex gap-2">
-                {['ALL', 'PAYMENT', 'WITHDRAWAL', 'SALE', 'REFUND', 'FEE'].map(f => (
-                  <button
-                    key={f}
-                    onClick={() => setFilter(f)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-full transition-colors ${filter === f ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400' : 'bg-secondary text-muted-foreground hover:bg-secondary/80'}`}
-                  >
-                    {f === 'ALL' ? 'Tous' : f === 'PAYMENT' ? 'Paiements' : f === 'WITHDRAWAL' ? 'Retraits' : f === 'SALE' ? 'Ventes' : f === 'REFUND' ? 'Remboursements' : 'Frais'}
-                  </button>
-                ))}
-              </div>
-            </div>
-            
-            <div className="flex-1 overflow-auto">
-              {filteredTransactions.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-center p-8">
-                  <div className="w-16 h-16 bg-secondary rounded-full flex items-center justify-center mb-4">
-                    <ArrowRightLeft className="w-8 h-8 text-slate-300" />
-                  </div>
-                  <h3 className="text-lg font-medium text-foreground mb-1">Aucune transaction</h3>
-                  <p className="text-sm text-muted-foreground max-w-sm">Vos paiements et retraits apparaîtront ici.</p>
-                </div>
-              ) : (
-                <div className="-mx-1 overflow-x-auto">
-                <table className="w-full min-w-[560px] text-left text-sm text-muted-foreground">
-                  <thead className="bg-secondary/50 text-xs uppercase text-muted-foreground sticky top-0 backdrop-blur-md">
-                    <tr>
-                      <th className="px-6 py-4 font-medium">Date</th>
-                      <th className="px-6 py-4 font-medium">Type</th>
-                      <th className="px-6 py-4 font-medium">Détails</th>
-                      <th className="px-6 py-4 font-medium">Montant</th>
-                      <th className="px-6 py-4 font-medium text-right">Statut</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredTransactions.map((t: any) => (
-                      <tr key={t.id} className="hover:bg-secondary/80 transition-colors group">
-                        <td className="px-6 py-4 text-foreground font-medium whitespace-nowrap">
-                          {new Date(t.created_at).toLocaleDateString('fr-FR', {
-                            day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
-                          })}
-                        </td>
-                        <td className="px-6 py-4">
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${t.direction === 'CREDIT' ? 'bg-emerald-100/50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-rose-100/50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'}`}>
-                            {t.direction === 'CREDIT' ? <Download className="w-3.5 h-3.5" /> : <Upload className="w-3.5 h-3.5" />}
-                            {t.type}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-muted-foreground">
-                          {t.reference_type && t.reference_id && (
-                            <span className="text-xs font-mono">{t.reference_type} #{t.reference_id.substring(0,8)}</span>
-                          )}
-                        </td>
-                        <td className="px-6 py-4 font-semibold text-foreground whitespace-nowrap">
-                          {t.direction === 'CREDIT' ? '+' : '-'}{Number(t.amount).toLocaleString('fr-FR')} {currency}
-                        </td>
-                        <td className="px-6 py-4 text-right flex justify-end">
-                          {t.status === 'PENDING' && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-100/50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 text-xs font-medium border border-amber-200 dark:border-amber-900/50">
-                              <Clock className="w-3.5 h-3.5" />
-                              En attente
-                            </span>
-                          )}
-                          {t.status === 'COMPLETED' && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100/50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 text-xs font-medium border border-emerald-200 dark:border-emerald-900/50">
-                              <CheckCircle className="w-3.5 h-3.5" />
-                              Terminé
-                            </span>
-                          )}
-                          {t.status === 'FAILED' && (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-100/50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-xs font-medium border border-red-200 dark:border-red-900/50">
-                              <XCircle className="w-3.5 h-3.5" />
-                              Échoué
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                </div>
+        <>
+          <Card className="mb-7 flex flex-wrap items-end justify-between gap-x-6 gap-y-5 rounded-3xl p-6 sm:p-7">
+            <div>
+              <p className="text-[13.5px] text-muted-foreground">Disponible</p>
+              {wallet === undefined ? <Skeleton className="mt-2 h-11 w-52" /> : (
+                <p className="mt-1 text-[40px] font-semibold leading-none tracking-tight tabular-nums sm:text-[46px]">
+                  {formatNumber(balance)} <span className="text-[18px] font-medium tracking-normal text-muted-foreground">{currencyLabel(wallet?.currency)}</span>
+                </p>
               )}
+              {pending > 0 && <p className="mt-3 flex items-center gap-1.5 text-[13.5px] text-muted-foreground"><Icon name="hourglass" size={17} />{formatMoney(pending, wallet?.currency)} en cours de retrait</p>}
             </div>
-          </div>
-        </div>
+            {isAdmin && wallet !== undefined && <Button disabled={balance < 1000} onClick={() => setWithdrawing(true)} className="max-sm:w-full">Retirer</Button>}
+          </Card>
+
+          {!items ? (
+            <SkeletonList rows={6} />
+          ) : !items.length && filter === 'all' ? (
+            <Empty icon="wallet" tone="green" title="Rien encore">Chaque commande payée en ligne arrive ici, moins 2,5 % de frais.</Empty>
+          ) : (
+            <>
+              <div className="mb-3"><Segmented label="Mouvements" options={[{ value: 'all', label: 'Tout' }, { value: 'CREDIT', label: 'Entrées' }, { value: 'DEBIT', label: 'Retraits' }]} value={filter} onChange={(f) => { setFilter(f); setItems(null) }} /></div>
+              <List footer="2,5 % de frais sur chaque paiement en ligne.">
+                {items.map((m) => <Line key={m.id} movement={m} currency={wallet?.currency} />)}
+                {!items.length && <p className="py-14 text-center text-[14px] text-muted-foreground">{filter === 'DEBIT' ? 'Aucun retrait.' : 'Aucune entrée.'}</p>}
+              </List>
+              {more && <div className="flex justify-center"><Button variant="secondary" onClick={() => void next()}>Afficher la suite</Button></div>}
+            </>
+          )}
+        </>
       )}
-    </div>
+      <WithdrawDialog open={withdrawing} onOpenChange={setWithdrawing} organizationId={organizationId} balance={balance} currency={wallet?.currency} onDone={load} />
+    </Page>
   )
 }
 
+function Line({ movement: m, currency }: { movement: Movement; currency?: string | null }) {
+  const credit = m.direction === 'CREDIT'
+  const back = m.type === 'REFUND'
+  const refused = m.type === 'WITHDRAWAL' && m.status === 'FAILED'
+  const title = back ? 'Retrait remboursé' : m.type === 'WITHDRAWAL' ? 'Retrait' : m.who || 'Vente'
+  const detail = [
+    formatDateTime(m.created_at),
+    m.type === 'WITHDRAWAL' && m.who,
+    refused && m.why,
+    m.metadata?.fee_amount && `frais ${formatMoney(m.metadata.fee_amount, currency)}`,
+  ].filter(Boolean).join(' · ')
+  return (
+    <Row
+      icon={back ? 'undo' : credit ? 'receipt' : 'send'}
+      tone={back ? 'gray' : credit ? 'green' : 'blue'}
+      title={title}
+      detail={detail}
+      href={m.reference_type === 'order' && m.reference_id ? `/dashboard/orders?id=${m.reference_id}` : undefined}
+      chevron={false}
+    >
+      {m.type === 'WITHDRAWAL' && m.status !== 'COMPLETED' && <Chip tone={refused ? 'red' : 'amber'}>{refused ? 'Refusé' : 'En cours'}</Chip>}
+      <span className={`shrink-0 text-[14.5px] font-semibold tabular-nums ${credit ? 'text-success' : refused ? 'text-muted-foreground line-through' : ''}`}>{credit ? '+' : '−'} {formatMoney(Number(m.amount), currency)}</span>
+    </Row>
+  )
+}

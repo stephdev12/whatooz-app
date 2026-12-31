@@ -42,13 +42,13 @@ export async function requireOrgMember(
   opts: { minRole?: OrgRole; orgId?: string | null } = {}
 ): Promise<GuardResult> {
   const user = await getSessionUser()
-  if (!user) return fail(401, 'Unauthorized')
+  if (!user) return fail(401, 'Connectez-vous pour continuer.')
 
   const orgId =
     opts.orgId ??
     request.headers.get('x-organization-id') ??
     new URL(request.url).searchParams.get('orgId')
-  if (!orgId || !UUID_RE.test(orgId)) return fail(400, 'Organization ID is required')
+  if (!orgId || !UUID_RE.test(orgId)) return fail(400, 'Choisissez un espace de travail.')
 
   const { data: member } = await supabaseAdmin
     .from('organization_members')
@@ -58,13 +58,20 @@ export async function requireOrgMember(
     .maybeSingle()
 
   let role = member?.role as OrgRole | undefined
-  if (!role && isPlatformAdmin(user.email)) role = 'OWNER'
-  if (!role) return fail(403, 'Forbidden: not a member of this organization')
+  if (!role && isPlatformAdmin(user.email) && user.email_confirmed_at) role = 'OWNER'
+  if (!role) return fail(403, 'Vous ne faites pas partie de cet espace.')
 
   if (opts.minRole && !hasRole(role, opts.minRole)) {
-    return fail(403, 'Forbidden: insufficient role')
+    return fail(403, 'Votre rôle ne permet pas cette action.')
   }
   return { ok: true, ctx: { user, orgId, role } }
+}
+
+/** Requires the platform's own administrator, with a confirmed address. */
+export async function requirePlatformAdmin(): Promise<{ ok: true; user: User } | { ok: false; response: NextResponse }> {
+  const user = await getSessionUser()
+  if (!user) return fail(401, 'Connectez-vous')
+  return isPlatformAdmin(user.email) && user.email_confirmed_at ? { ok: true, user } : fail(403, 'Réservé à l’administration')
 }
 
 /** Constant-time check of a shared secret (cron jobs, internal calls). */

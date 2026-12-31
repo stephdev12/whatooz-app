@@ -67,6 +67,39 @@ test('one provider session settles one order only', async () => {
   assert.equal(await balance(), start)
 })
 
+test('a withdrawal leaves the balance once, and comes back when refused', async () => {
+  const start = await balance()
+  const ask = async (amount) => (await row(`select request_withdrawal('${org}',${amount},'237690000000') id`)).id
+  const decide = async (id, paid) => (await row(`select settle_withdrawal('${id}',${paid},'ref') r`)).r
+  const pending = async () => Number((await row(`select pending_balance b from wallets where organization_id='${org}'`)).b)
+  const paid = await ask(1000)
+  assert.equal(await balance(), start - 1000)
+  assert.equal(await pending(), 1000)
+  assert.equal(await decide(paid, true), 'paid')
+  assert.equal(await decide(paid, false), 'already_applied')
+  assert.equal(await pending(), 0)
+  const refused = await ask(500)
+  assert.equal(await decide(refused, false), 'refunded')
+  assert.equal(await decide(refused, false), 'already_applied')
+  assert.equal(await balance(), start - 1000)
+  assert.equal(await pending(), 0)
+  await assert.rejects(ask(start * 10), /INSUFFICIENT_FUNDS/)
+})
+
+test('a payment under review is credited for what was really paid, once', async () => {
+  const start = await balance()
+  const { order, tx } = await pendingPayment({ total: 10000, session: 'rev1' })
+  assert.equal(await settle(tx, 4000), 'amount_mismatch')
+  assert.equal((await row(`select resolve_payment_review('${tx}',true) r`)).r, 'credited')
+  assert.equal((await row(`select resolve_payment_review('${tx}',true) r`)).r, 'already_applied')
+  assert.equal(await balance(), start + 3900)
+  assert.equal((await row(`select payment_status s from orders where id='${order}'`)).s, 'PAID')
+  const closed = await pendingPayment({ total: 10000, session: 'rev2' })
+  await settle(closed.tx, 1)
+  assert.equal((await row(`select resolve_payment_review('${closed.tx}',false) r`)).r, 'closed')
+  assert.equal(await balance(), start + 3900)
+})
+
 test('the browser cannot write money, or settle it', async () => {
   const start = await balance()
   for (const user of [OWNER, AGENT]) {
@@ -76,6 +109,8 @@ test('the browser cannot write money, or settle it', async () => {
     assert.ok(update instanceof Error || update === 0)
     assert.ok((await as(user, `select settle_order_payment('${OWNER}')`)) instanceof Error)
     assert.ok((await as(user, `select increment_wallet_balance('${org}',5000)`)) instanceof Error)
+    assert.ok((await as(user, `select settle_withdrawal('${OWNER}',false)`)) instanceof Error)
+    assert.ok((await as(user, `select resolve_payment_review('${OWNER}',true)`)) instanceof Error)
   }
   assert.equal(await balance(), start)
 })

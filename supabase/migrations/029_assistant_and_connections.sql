@@ -152,3 +152,85 @@ UPDATE flow_responses r SET flow_id = f.id
   FROM whatsapp_flows f
  WHERE r.flow_id IS NULL AND f.meta_flow_id = r.meta_flow_id AND f.organization_id = r.organization_id;
 CREATE INDEX IF NOT EXISTS idx_flow_responses_flow ON flow_responses (flow_id, created_at DESC);
+
+-- 6. WITHDRAWALS AND PAYMENTS TO CHECK: someone decides, the ledger follows --------
+ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS method TEXT;
+
+-- Paid: the amount leaves for good. Refused: it comes back to the balance.
+CREATE OR REPLACE FUNCTION settle_withdrawal(p_id UUID, p_paid BOOLEAN, p_note TEXT DEFAULT NULL)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_w withdrawals%ROWTYPE;
+  v_wallet wallets%ROWTYPE;
+BEGIN
+  SELECT * INTO v_w FROM withdrawals WHERE id = p_id FOR UPDATE;
+  IF NOT FOUND OR v_w.status <> 'PENDING' THEN RETURN 'already_applied'; END IF;
+  SELECT * INTO v_wallet FROM wallets WHERE id = v_w.wallet_id FOR UPDATE;
+
+  UPDATE wallets
+     SET pending_balance = GREATEST(COALESCE(pending_balance, 0) - v_w.amount, 0),
+         available_balance = available_balance + CASE WHEN p_paid THEN 0 ELSE v_w.amount END,
+         updated_at = NOW()
+   WHERE id = v_wallet.id;
+  UPDATE withdrawals
+     SET status = CASE WHEN p_paid THEN 'COMPLETED' ELSE 'FAILED' END,
+         provider_reference = CASE WHEN p_paid THEN p_note ELSE provider_reference END,
+         failure_reason = CASE WHEN p_paid THEN NULL ELSE p_note END,
+         completed_at = NOW(), updated_at = NOW()
+   WHERE id = p_id;
+  UPDATE wallet_transactions SET status = CASE WHEN p_paid THEN 'COMPLETED' ELSE 'FAILED' END
+   WHERE reference_type = 'withdrawal' AND reference_id = p_id AND type = 'WITHDRAWAL';
+  IF NOT p_paid THEN
+    INSERT INTO wallet_transactions (wallet_id, type, amount, direction, reference_type, reference_id,
+                                     balance_before, balance_after, status, idempotency_key, metadata)
+    VALUES (v_wallet.id, 'REFUND', v_w.amount, 'CREDIT', 'withdrawal', p_id, v_wallet.available_balance,
+            v_wallet.available_balance + v_w.amount, 'COMPLETED', 'refund:' || p_id, jsonb_build_object('reason', p_note));
+  END IF;
+  RETURN CASE WHEN p_paid THEN 'paid' ELSE 'refunded' END;
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION settle_withdrawal(UUID, BOOLEAN, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION settle_withdrawal(UUID, BOOLEAN, TEXT) TO service_role;
+
+-- A payment kept aside (wrong amount, order already paid): give it to the shop, or close it.
+CREATE OR REPLACE FUNCTION resolve_payment_review(p_tx_id UUID, p_credit BOOLEAN, p_fee_rate DECIMAL DEFAULT 0.025)
+RETURNS TEXT LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_tx payment_transactions%ROWTYPE;
+  v_wallet wallets%ROWTYPE;
+  v_paid DECIMAL;
+  v_net DECIMAL;
+BEGIN
+  SELECT * INTO v_tx FROM payment_transactions WHERE id = p_tx_id FOR UPDATE;
+  IF NOT FOUND OR v_tx.status <> 'review' THEN RETURN 'already_applied'; END IF;
+  IF NOT p_credit THEN
+    UPDATE payment_transactions SET status = 'closed', updated_at = NOW() WHERE id = p_tx_id;
+    UPDATE orders SET payment_status = 'PENDING', updated_at = NOW() WHERE id = v_tx.order_id AND payment_status = 'REVIEW';
+    RETURN 'closed';
+  END IF;
+
+  v_paid := COALESCE((v_tx.metadata->>'paid_amount')::DECIMAL, v_tx.amount);
+  IF v_paid <= 0 THEN RETURN 'nothing_paid'; END IF;
+  v_net := v_paid - round(v_paid * p_fee_rate);
+  INSERT INTO wallets (organization_id, available_balance) VALUES (v_tx.organization_id, 0)
+  ON CONFLICT (organization_id) DO NOTHING;
+  SELECT * INTO v_wallet FROM wallets WHERE organization_id = v_tx.organization_id FOR UPDATE;
+  UPDATE wallets SET available_balance = available_balance + v_net, updated_at = NOW() WHERE id = v_wallet.id;
+  INSERT INTO wallet_transactions (wallet_id, type, amount, direction, reference_type, reference_id,
+                                   balance_before, balance_after, status, idempotency_key, metadata)
+  VALUES (v_wallet.id, 'SALE', v_net, 'CREDIT', 'order', v_tx.order_id, v_wallet.available_balance,
+          v_wallet.available_balance + v_net, 'COMPLETED', 'sale:' || v_tx.id,
+          jsonb_build_object('gross_amount', v_paid, 'fee_amount', v_paid - v_net, 'reviewed', TRUE));
+  UPDATE payment_transactions SET status = 'paid', updated_at = NOW() WHERE id = p_tx_id;
+  UPDATE orders SET payment_status = 'PAID',
+                    status = CASE WHEN status = 'PENDING_PAYMENT' THEN 'PAID' ELSE status END, updated_at = NOW()
+   WHERE id = v_tx.order_id;
+  RETURN 'credited';
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION resolve_payment_review(UUID, BOOLEAN, DECIMAL) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION resolve_payment_review(UUID, BOOLEAN, DECIMAL) TO service_role;
+
+-- Shop colour: none until the merchant picks one
+ALTER TABLE organizations ALTER COLUMN theme_color DROP DEFAULT;
+UPDATE organizations SET theme_color = NULL WHERE theme_color = '#4f46e5';
