@@ -5,8 +5,9 @@ import { getSubscriptionState } from '@/lib/quota'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { getWhatsAppConfig } from '@/lib/whatsapp/config-resolver'
 import { sendTemplateMessage, listTemplates } from '@/lib/whatsapp/meta-api'
-import { buildTemplateComponents, hasExpiredMedia, renderTemplate } from '@/lib/templates/fill'
+import { buildTemplateComponents, hasExpiredMedia, hasLentMedia, renderTemplate } from '@/lib/templates/fill'
 import { componentsOf } from '@/lib/templates/compiler'
+import { withOwnMedia } from '@/lib/templates/media'
 
 export interface DispatchResult {
   campaignId: string
@@ -87,18 +88,21 @@ export async function resolveTemplate(organizationId: string, payload: any, waba
     language ||= row?.language
     if (!components.length && row) {
       components = componentsOf(row)
-      if (wabaId && hasExpiredMedia(components)) {
-        const fresh: any = (await listTemplates({ wabaId, accessToken }).catch(() => [])).find((t: any) => t.name === name && t.language === row.language)
-        if (fresh?.components?.length) {
-          components = componentsOf({ ...row, compiled_payload: fresh.components })
-          await supabaseAdmin.from('whatsapp_templates').update({ compiled_payload: fresh.components }).eq('id', row.id)
+      if (hasLentMedia(components)) {
+        let approved: any[] = Array.isArray(row.compiled_payload) ? row.compiled_payload : (row.compiled_payload?.components ?? [])
+        if (wabaId && hasExpiredMedia(components)) {
+          const fresh: any = (await listTemplates({ wabaId, accessToken }).catch(() => [])).find((t: any) => t.name === name && t.language === row.language)
+          if (fresh?.components?.length) approved = fresh.components
         }
+        approved = await withOwnMedia(organizationId, approved)
+        components = componentsOf({ ...row, compiled_payload: approved })
+        await supabaseAdmin.from('whatsapp_templates').update({ compiled_payload: approved }).eq('id', row.id)
       }
     }
   }
   if (!components.length && wabaId) {
     const found: any = (await listTemplates({ wabaId, accessToken }).catch(() => [])).find((t: any) => t.name === name)
-    components = found?.components ?? []
+    components = await withOwnMedia(organizationId, found?.components ?? [])
     language ||= found?.language
   }
   return { name, language: language || 'fr', components }

@@ -29,7 +29,7 @@ export function validateTemplate(t: TemplateDefinition): ValidationResult {
     }
   }
 
-  const checkButtons = (buttons: TemplateButton[], path: string, limit: number) => {
+  const checkButtons = (buttons: TemplateButton[], path: string, limit: number, longest = 40) => {
     const count = (type: string) => buttons.filter((b) => b.type === type).length
     if (buttons.length > limit) fail(path, `${limit} boutons au maximum.`)
     if (count('URL') > 2) fail(path, 'Deux liens au maximum.')
@@ -37,7 +37,7 @@ export function validateTemplate(t: TemplateDefinition): ValidationResult {
     buttons.forEach((b, i) => {
       const at = `${path}.${i}`
       if (b.type !== 'COPY_CODE' && !b.text?.trim()) fail(at, 'Écrivez le texte du bouton.')
-      if ((b.text?.length ?? 0) > 40) fail(at, 'Le texte d’un bouton est limité à 40 caractères.')
+      if ((b.text?.length ?? 0) > longest) fail(at, `Le texte de ce bouton est limité à ${longest} caractères.`)
       if (b.type === 'URL' && !/^https?:\/\/[^\s/]+\.[^\s]+$/i.test(b.url ?? '')) fail(at, 'Ajoutez l’adresse du lien, avec https://')
       if (b.type === 'PHONE_NUMBER' && !/^\+?\d{8,15}$/.test((b.phoneNumber ?? '').replace(/[\s.-]/g, ''))) fail(at, 'Ajoutez un numéro avec l’indicatif du pays.')
       if (b.type === 'COPY_CODE' && !b.example?.trim()) fail(at, 'Donnez un exemple de code.')
@@ -52,7 +52,6 @@ export function validateTemplate(t: TemplateDefinition): ValidationResult {
     if (products.length < 2) fail('products', 'Choisissez au moins deux produits.')
     if (products.length > 10) fail('products', 'Dix produits au maximum.')
     if (new Set(products.map((p) => p.catalogId)).size > 1) fail('products', 'Les produits doivent venir du même catalogue.')
-    if (t.category !== 'MARKETING') fail('category', 'Meta accepte les produits à défiler seulement dans une promotion.')
   } else if (cards?.length) {
     if (cards.length < 2) fail('cards', 'Un carrousel demande au moins deux cartes.')
     if (cards.length > 10) fail('cards', 'Dix cartes au maximum.')
@@ -60,7 +59,7 @@ export function validateTemplate(t: TemplateDefinition): ValidationResult {
       if (!c.media.mediaUrl && !c.media.mediaHandle) fail(`cards.${i}`, `Ajoutez l’image de la carte ${i + 1}.`)
       if ((c.body?.length ?? 0) > 160) fail(`cards.${i}`, 'Le texte d’une carte est limité à 160 caractères.')
       if (Boolean(c.body?.trim()) !== Boolean(cards[0].body?.trim())) fail(`cards.${i}`, 'Toutes les cartes ont un texte, ou aucune.')
-      checkButtons(c.buttons, `cards.${i}`, 2)
+      checkButtons(c.buttons, `cards.${i}`, 2, 25)
     })
   } else {
     const h = t.header

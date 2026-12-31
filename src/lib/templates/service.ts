@@ -4,7 +4,7 @@ import { getWabaAccount, NotConnectedError } from '@/lib/whatsapp/account'
 import { isOwnFile } from '@/lib/files'
 import { compileTemplate } from './compiler'
 import { validateTemplate } from './validator'
-import type { TemplateDefinition, TemplateRow } from './types'
+import { categoryOf, type TemplateDefinition, type TemplateRow } from './types'
 
 export async function getTemplate(organizationId: string, id: string): Promise<TemplateRow | null> {
   const { data } = await supabaseAdmin.from('whatsapp_templates').select('*').eq('organization_id', organizationId).eq('id', id).maybeSingle()
@@ -18,7 +18,7 @@ export async function saveTemplateDraft(organizationId: string, template: Templa
   if (known?.status === 'PENDING') throw new Error('Meta examine ce modèle : attendez sa réponse avant de le modifier.')
   // Meta does not let these change afterwards
   const fixed = known?.meta_template_id ? { name: known.name, language: known.language, ...(known.status === 'APPROVED' && { category: known.category }) } : {}
-  const definition: TemplateDefinition = { ...template, ...fixed }
+  const definition: TemplateDefinition = { ...template, category: categoryOf(template), ...fixed }
   // Our own notes (a title, the products chosen) change nothing for Meta
   if (known?.meta_template_id) definition.pending = known.definition_json?.pending || !known.definition_json || JSON.stringify(compileTemplate(definition)) !== JSON.stringify(compileTemplate(known.definition_json)) || undefined
   const row = {
@@ -74,7 +74,7 @@ export async function submitTemplate(organizationId: string, id: string) {
   if (!check.valid) throw Object.assign(new Error(check.errors[0].message), { details: check.errors })
 
   const { accessToken, wabaId } = await getWabaAccount(organizationId)
-  const template = await withMedia(organizationId, row.definition_json, accessToken)
+  const template = await withMedia(organizationId, { ...row.definition_json, category: categoryOf(row.definition_json) }, accessToken)
   const compiled = compileTemplate(template)
   const change: Record<string, unknown> = { compiled_payload: compiled, rejection_reason: null, updated_at: new Date().toISOString(), definition_json: { ...template, pending: undefined } }
   if (row.meta_template_id) {

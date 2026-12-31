@@ -24,16 +24,24 @@ const VARIABLE = /\{\{\s*([\w-]+)\s*\}\}/g
 const upper = (v: unknown) => String(v ?? '').toUpperCase()
 const variablesOf = (text?: string) => [...(text ?? '').matchAll(VARIABLE)].map((m) => m[1])
 const isUrl = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//.test(v)
-/** Meta's link to the example file works for a month: `oe` is its last second, in hexadecimal */
+/** Meta lends the example file to look at: WhatsApp refuses to send this link, even a fresh one */
+const isLent = (url: string) => /^https:\/\/[^/]+\.(whatsapp\.net|fbcdn\.net|fbsbx\.com)\//.test(url)
+/** Such a link works for a month: `oe` is its last second, in hexadecimal */
 const isExpired = (url: string) => parseInt(url.match(/[?&]oe=([0-9a-f]+)/i)?.[1] ?? '', 16) * 1000 < Date.now() + 3_600_000
 const exampleLinks = (c: Component) => [c.example?.header_url?.[0], c.example?.header_handle?.[0]].filter(isUrl)
-const exampleMedia = (c: Component) => exampleLinks(c).find((url) => !isExpired(url))
+export const exampleMedia = (c: Component) => exampleLinks(c).find((url) => !isExpired(url))
 const isDynamicUrl = (b: Component) => upper(b.type) === 'URL' && (variablesOf(b.url).length > 0 || b.url_type === 'DYNAMIC')
 
 // Older campaigns used several spellings for the same field: all of them are still read
 const lookup = (filling: Filling, ...keys: string[]) => keys.map((k) => filling[k]).find(Boolean)
 
 const MEDIA_LABEL: Record<string, string> = { image: 'Image', video: 'Vidéo', document: 'Document' }
+const MISSING: Record<string, string> = { image: 'l’image', video: 'la vidéo', document: 'le document' }
+
+/** The example file is only at Meta: a copy of ours is needed to send it. */
+export const isOnlyLent = (c: Component): boolean => exampleLinks(c).length > 0 && exampleLinks(c).every(isLent)
+export const hasLentMedia = (components: Component[] | null | undefined): boolean =>
+  (components ?? []).some((c) => isOnlyLent(c) || (c.cards ?? []).some((card: Component) => hasLentMedia(card.components)))
 
 /** The example file was there, and its link no longer works: Meta has to give a new one. */
 export const hasExpiredMedia = (components: Component[] | null | undefined): boolean =>
@@ -140,8 +148,8 @@ export function buildTemplateComponents(components: Component[] | null | undefin
     })
   const media = (c: Component, ...keys: string[]) => {
     const kind = (c.format || 'IMAGE').toLowerCase()
-    const link = [valueOf(lookup(filling, ...keys), person, organization), exampleMedia(c)].find(isUrl)
-    if (!link) throw new Error(`${MEDIA_LABEL[kind] ?? 'Média'} manquant(e) dans ce modèle`)
+    const link = [valueOf(lookup(filling, ...keys), person, organization), ...exampleLinks(c)].find((url) => isUrl(url) && !isLent(url))
+    if (!link) throw new Error(`Il manque ${MISSING[kind] ?? 'le fichier'} de ce modèle : choisissez ${kind === 'document' ? 'un fichier' : `une ${kind === 'video' ? 'vidéo' : 'image'}`} avant de l’envoyer.`)
     const filename = kind === 'document' ? { filename: valueOf(filling.header_document_filename, person, organization, 'Document.pdf') } : {}
     return { type: 'header', parameters: [{ type: kind, [kind]: { link, ...filename } }] }
   }

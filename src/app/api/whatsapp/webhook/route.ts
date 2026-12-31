@@ -135,6 +135,7 @@ export async function POST(request: NextRequest) {
     for (const status of value.statuses ?? []) {
       if (!status.id || !status.status) continue
       const reason = status.errors?.[0]
+      if (reason) console.warn(`[Webhook] message refused: ${reason.code} ${reason.error_data?.details || reason.title || ''}`)
       const { error: statusError } = await supabaseAdmin.rpc('apply_message_status', {
         p_phone_number_id: phoneNumberId,
         p_wamid: status.id,

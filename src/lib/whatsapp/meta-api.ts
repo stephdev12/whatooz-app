@@ -26,6 +26,9 @@ interface MetaErrorResponse {
   }
 }
 
+/** Meta writes its explanations in the language asked */
+const IN_FRENCH = '?locale=fr_FR'
+
 export async function throwMetaError(
   response: Response,
   fallback: string
@@ -43,7 +46,8 @@ export async function throwMetaError(
       if (data.error.error_data?.details) parts.push(`Détails: ${data.error.error_data.details}`)
       code = data.error.code
       if (parts.length > 0) message = parts.join(' — ')
-      message = explain(code) ?? explain(data.error.error_subcode) ?? message
+      // Written by Meta for the person, without the technical part
+      message = explain(code) ?? explain(data.error.error_subcode) ?? data.error.error_user_msg ?? message
     }
   } catch (err) {
     console.error('[Meta API Error could not be parsed as JSON]', err)
@@ -428,7 +432,7 @@ export async function createTemplate(args: {
   components: Array<Record<string, unknown>>
 }): Promise<{ id: string; status: string; category?: string }> {
   const { wabaId, accessToken, name, language, category, components } = args
-  const url = `${META_API_BASE}/${wabaId}/message_templates`
+  const url = `${META_API_BASE}/${wabaId}/message_templates${IN_FRENCH}`
 
   // Format components and inject auto-examples for variables if not provided
   const formattedComponents = components.map((comp) => {
@@ -514,7 +518,7 @@ export async function updateTemplate(args: {
 /** Replaces the content of a template Meta already has. It is reviewed again. */
 export async function editTemplate(args: { accessToken: string; templateId: string; category?: string; components: Array<Record<string, unknown>> }): Promise<void> {
   const { accessToken, templateId, category, components } = args
-  const response = await fetch(`${META_API_BASE}/${templateId}`, {
+  const response = await fetch(`${META_API_BASE}/${templateId}${IN_FRENCH}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ ...(category && { category }), components }),
