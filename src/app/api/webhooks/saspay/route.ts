@@ -4,28 +4,33 @@ import { reconcilePendingPayments } from '@/lib/payments/reconcile'
 
 export const dynamic = 'force-dynamic'
 
+/** SasPay checks that the address answers before it accepts it. */
+export const GET = () => NextResponse.json({ status: 'active' })
+
 /**
  * SasPay webhook (orders AND subscriptions).
- * 1. Authenticate: HMAC-SHA256 over `${timestamp}.${rawBody}` (5-minute window).
- * 2. The event carries a SasPay *transaction*, not our checkout session, so it is
+ * 1. SasPay calls the address once before it gives the signing key: whatever is not about
+ *    a payment is acknowledged and changes nothing.
+ * 2. Authenticate: HMAC-SHA256 over `${timestamp}.${rawBody}` (5-minute window).
+ * 3. The event carries a SasPay *transaction*, not our checkout session, so it is
  *    used as a trigger: every pending checkout is re-read from SasPay's
  *    /checkout-sessions/{id}/status/ endpoint and the verified state is applied.
  */
 export async function POST(request: NextRequest) {
   const rawBody = await request.text()
-  if (!verifySaspayWebhook(rawBody, request.headers)) {
-    return NextResponse.json({ error: 'Invalid signature' }, { status: 403 })
-  }
-
   let event = ''
   try {
-    event = JSON.parse(rawBody)?.event ?? ''
+    event = String(JSON.parse(rawBody)?.event ?? '')
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    // An empty call: nothing to read
   }
+  if (!event.startsWith('transaction.')) return NextResponse.json({ success: true, ignored: true })
 
-  if (event === 'webhook.test') return NextResponse.json({ success: true, test: true })
-  if (!event.startsWith('transaction.')) return NextResponse.json({ success: true, ignored: event })
+  if (!verifySaspayWebhook(rawBody, request.headers)) {
+    // Without the key nothing can be trusted, so nothing is read: the scheduler confirms payments
+    if (!process.env.SASPAY_WEBHOOK_SECRET) return NextResponse.json({ success: true, ignored: true })
+    return NextResponse.json({ error: 'Invalid signature' }, { status: 403 })
+  }
 
   try {
     const result = await reconcilePendingPayments()

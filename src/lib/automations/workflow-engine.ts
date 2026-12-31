@@ -26,6 +26,7 @@ import {
   readRows,
   updateRowByMatch,
 } from '@/lib/integrations/google'
+import { siteUrl } from '@/lib/site'
 import { openingOf } from '@/lib/whatsapp/flows/code'
 
 export interface WorkflowEngineConfig {
@@ -426,7 +427,7 @@ export async function executeActionNode(
 
       // 2. Every payment needs an order: it is what credits the merchant wallet
       //    and fires "Paiement confirmé" automations once SasPay confirms.
-      const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://whatooz.space'
+      const baseUrl = siteUrl()
       const rawDescription = payload.description || payload.paymentDescription || `Paiement WhatsApp - ${context.contact.name || recipientPhone}`
       const description = interpolateVariables(rawDescription, context)
 
