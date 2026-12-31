@@ -753,6 +753,46 @@ export async function getWabaFlowDetails(args: {
   return response.json()
 }
 
+/** The form's content: Meta gives a link to it, valid a short time. */
+export async function getWabaFlowJson(args: { flowId: string; accessToken: string }): Promise<any | null> {
+  const response = await fetch(`${META_API_BASE}/${args.flowId}/assets`, { headers: { Authorization: `Bearer ${args.accessToken}` } })
+  if (!response.ok) await throwMetaError(response, 'Formulaire illisible chez Meta')
+  const { data } = await response.json()
+  const link = data?.find((a: any) => a.asset_type === 'FLOW_JSON')?.download_url
+  if (!link) return null
+  const file = await fetch(link)
+  return file.ok ? file.json() : null
+}
+
+/** Meta's own page to try a form, open to anyone with the link for 30 days. */
+export async function getFlowPreview(args: { flowId: string; accessToken: string }): Promise<string> {
+  const response = await fetch(`${META_API_BASE}/${args.flowId}?fields=preview.invalidate(false)`, { headers: { Authorization: `Bearer ${args.accessToken}` } })
+  if (!response.ok) await throwMetaError(response, 'Aperçu indisponible')
+  const { preview } = await response.json()
+  if (!preview?.preview_url) throw new Error('Aperçu indisponible')
+  return preview.preview_url
+}
+
+/** Where WhatsApp asks for a form's live data */
+export async function setFlowEndpoint(args: { flowId: string; accessToken: string; endpointUri: string; applicationId?: string }) {
+  const response = await fetch(`${META_API_BASE}/${args.flowId}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${args.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint_uri: args.endpointUri, ...(args.applicationId && { application_id: args.applicationId }) }),
+  })
+  if (!response.ok) await throwMetaError(response, 'Meta refuse l’adresse des données')
+}
+
+/** Public key used to encrypt what a number's forms ask us */
+export async function uploadFlowKey(args: { phoneNumberId: string; accessToken: string; publicKey: string }) {
+  const response = await fetch(`${META_API_BASE}/${args.phoneNumberId}/whatsapp_business_encryption`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${args.accessToken}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ business_public_key: args.publicKey }),
+  })
+  if (!response.ok) await throwMetaError(response, 'Meta refuse la clé de chiffrement')
+}
+
 export const VALID_META_FLOW_CATEGORIES = [
   'SIGN_UP',
   'SIGN_IN',
@@ -1071,6 +1111,8 @@ export interface SendFlowMessageArgs {
   screen?: string
   flowToken?: string
   flowActionPayload?: Record<string, unknown>
+  /** The first page waits for live data: WhatsApp asks for it on opening */
+  exchange?: boolean
   mode?: 'draft' | 'published'
   contextMessageId?: string
 }
@@ -1092,6 +1134,7 @@ export async function sendFlowMessage(args: SendFlowMessageArgs): Promise<MetaSe
     screen = 'INIT',
     flowToken = `flow_${Date.now()}`,
     flowActionPayload,
+    exchange,
     mode,
     contextMessageId,
   } = args
@@ -1111,11 +1154,9 @@ export async function sendFlowMessage(args: SendFlowMessageArgs): Promise<MetaSe
           flow_token: flowToken,
           flow_id: flowId,
           flow_cta: flowCta,
-          flow_action: 'navigate',
-          flow_action_payload: {
-            screen: targetScreen,
-            ...flowActionPayload,
-          },
+          ...(exchange
+            ? { flow_action: 'data_exchange' }
+            : { flow_action: 'navigate', flow_action_payload: { screen: targetScreen, ...flowActionPayload } }),
           ...(targetMode ? { mode: targetMode } : mode ? { mode } : {}),
         },
       },

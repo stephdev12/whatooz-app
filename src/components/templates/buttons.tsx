@@ -11,6 +11,7 @@ import { useOrganization } from '@/hooks/use-organization'
 import { api } from '@/lib/api'
 import type { TemplateButton } from '@/lib/templates/types'
 import { cn } from '@/lib/utils'
+import { openingOf } from '@/lib/whatsapp/flows/code'
 
 type Type = TemplateButton['type']
 const KINDS: { type: Type; label: string; icon: IconName; make: () => TemplateButton }[] = [
@@ -93,18 +94,18 @@ export function TemplateButtons({ buttons, onChange, types, limit = 10, canEdit,
   )
 }
 
-function FormPick({ value, onChange }: { value?: string; onChange: (flow: { flowId: string; screen?: string }) => void }) {
+function FormPick({ value, onChange }: { value?: string; onChange: (flow: { flowId: string; screen?: string; exchange?: boolean }) => void }) {
   const { activeOrganization } = useOrganization()
-  const [forms, setForms] = useState<{ flowId: string; screen?: string; name: string }[] | null>(null)
+  const [forms, setForms] = useState<{ flowId: string; screen?: string; exchange?: boolean; name: string }[] | null>(null)
   useEffect(() => {
     api('/api/whatsapp/flows', activeOrganization?.id).then(
-      ({ flows }) => setForms(flows.filter((f: any) => f.status === 'PUBLISHED' && f.meta_flow_id).map((f: any) => ({ flowId: f.meta_flow_id, name: f.name, screen: f.flow_json?.screens?.[0]?.id }))),
+      ({ flows }) => setForms(flows.filter((f: any) => f.status === 'PUBLISHED' && f.meta_flow_id).map((f: any) => ({ flowId: f.meta_flow_id, name: f.name, ...openingOf(f.flow_json) }))),
       () => setForms([])
     )
   }, [activeOrganization?.id])
   if (forms && !forms.length) return <p className="px-1 text-[13px] text-muted-foreground">Publiez d’abord un <Link href="/dashboard/flows" className="text-foreground underline underline-offset-2">formulaire</Link>.</p>
   return (
-    <Select aria-label="Formulaire" value={value ?? ''} disabled={!forms} onValueChange={(id) => { const f = forms?.find((x) => x.flowId === id); if (f) onChange({ flowId: f.flowId, screen: f.screen }) }}>
+    <Select aria-label="Formulaire" value={value ?? ''} disabled={!forms} onValueChange={(id) => { const f = forms?.find((x) => x.flowId === id); if (f) onChange({ flowId: f.flowId, screen: f.screen, ...(f.exchange && { exchange: true }) }) }}>
       <option value="" disabled>{forms ? 'Choisir un formulaire' : 'Chargement…'}</option>
       {forms?.map((f) => <option key={f.flowId} value={f.flowId}>{f.name}</option>)}
     </Select>

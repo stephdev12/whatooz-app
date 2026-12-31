@@ -156,7 +156,7 @@ export const BLOCKS: Block[] = [
   },
   {
     key: 'sell:products', type: 'actionNode', sub: 'send_product_list', label: 'Produits', hint: 'Un ou plusieurs articles', icon: 'product', tone: 'orange', group: 'sell', words: 'article catalogue liste',
-    make: () => action('send_product_list', { text: '', productRetailerIds: [] }),
+    make: () => action('send_product_list', { text: '', productRetailerIds: [], layout: 'carousel' }),
     summary: (d) => (productIds(d).length ? `${productIds(d).length} article${productIds(d).length > 1 ? 's' : ''}` : ''),
     missing: (d) => !productIds(d).length && 'Choisissez un article',
   },

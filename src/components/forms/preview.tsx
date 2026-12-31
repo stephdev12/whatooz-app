@@ -11,6 +11,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { play } from '@/lib/sound'
 import { cn } from '@/lib/utils'
 import type { VisualComponent, VisualScreen } from '@/lib/whatsapp/flows/validator'
+import { filesOf, isPicker } from '@/lib/whatsapp/flows/parser'
+import { Icon } from '@/components/ui/icon'
 import { bodyOf, footerOf, isText } from './kinds'
 
 type Answers = Record<string, string | string[] | boolean>
@@ -116,6 +118,12 @@ function Live({ c, value, onChange }: { c: VisualComponent; value?: Answers[stri
           <option value="" disabled>Choisir</option>
           {c.options?.filter((o) => o.title).map((o) => <option key={o.title}>{o.title}</option>)}
         </Select>
+      ) : isPicker(c) ? (
+        <label className="press flex min-h-16 cursor-pointer items-center justify-center gap-2.5 rounded-2xl bg-input px-4 py-3 text-center text-[14px] focus-within:ring-2 focus-within:ring-ring">
+          <Icon name={c.type === 'PhotoPicker' ? 'camera' : 'file'} size={20} className="shrink-0 text-muted-foreground" />
+          <span className="min-w-0 truncate">{Array.isArray(value) && value.length ? value.join(', ') : c.type === 'PhotoPicker' ? 'Prendre ou choisir une photo' : 'Choisir un document'}</span>
+          <input type="file" aria-label={c.label} className="sr-only" accept={c.type === 'PhotoPicker' ? 'image/*' : undefined} multiple={filesOf(c) > 1} onChange={(e) => onChange([...(e.target.files ?? [])].slice(0, filesOf(c)).map((f) => f.name))} />
+        </label>
       ) : c.type === 'TextArea' ? (
         <Textarea aria-label={c.label} rows={3} value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} />
       ) : (

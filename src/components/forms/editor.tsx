@@ -18,9 +18,11 @@ import { cn } from '@/lib/utils'
 import { slug } from '@/lib/whatsapp/flows/build'
 import { formFields } from '@/lib/whatsapp/flows/fields'
 import { FlowJsonSerializer, inOrder } from '@/lib/whatsapp/flows/parser'
+import { needsCode, readCode, writeCode } from '@/lib/whatsapp/flows/code'
 import { FlowValidator, type VisualComponent, type VisualScreen } from '@/lib/whatsapp/flows/validator'
 import { Answers, type Answer } from './answers'
 import { bodyOf, chain, footerOf, isText, KINDS, newPage, newQuestion, type Kind } from './kinds'
+import { CodeEditor, CodeForm } from './code'
 import { FormPreview } from './preview'
 import { Editable, Question } from './question'
 
@@ -34,6 +36,8 @@ interface Draft {
   screens: VisualScreen[]
   message: string
   button: string
+  /** Kept as written when the pages cannot say it all */
+  code: any | null
 }
 
 const open = (form: Form): Draft => {
@@ -41,7 +45,7 @@ const open = (form: Form): Draft => {
   const ordered = inOrder(screens)
   const meta = form.flow_json?._ui_meta ?? {}
   const all = [...ordered, ...screens.filter((s) => !ordered.includes(s))]
-  return { screens: chain(all.length ? all : [newPage()]), message: meta.body_text ?? '', button: meta.flow_cta ?? '' }
+  return { screens: chain(all.length ? all : [newPage()]), message: meta.body_text ?? '', button: meta.flow_cta ?? '', code: needsCode(form.flow_json) ? readCode(writeCode(form.flow_json)) : null }
 }
 /** A question is known by its first wording, whatever it becomes later. */
 const withNames = (screens: VisualScreen[]): VisualScreen[] => {
@@ -74,6 +78,7 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
   const [deleting, setDeleting] = useState(false)
   const [online, setOnline] = useState(false)
   const { screens } = draft
+  const [coding, setCoding] = useState(false)
 
   // ── Saving: one request at a time, the last state wins ──
   const latest = useRef(draft)
@@ -88,7 +93,7 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
     },
     [form.id, organizationId]
   )
-  const content = (d: Draft) => ({ flowJson: FlowJsonSerializer.serialize(d.screens), bodyText: d.message, flowCta: d.button })
+  const content = (d: Draft) => ({ flowJson: d.code ?? FlowJsonSerializer.serialize(d.screens), bodyText: d.message, flowCta: d.button })
   const save = useCallback(async () => {
     const now = latest.current
     if (!canEdit || now === saved.current) return
@@ -157,7 +162,7 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
 
   const publish = async () => {
     const named = withNames(screens)
-    const check = FlowValidator.validate(named, '6.0')
+    const check = draft.code ? { isValid: true, errors: [], componentId: undefined } : FlowValidator.validate(named, '6.0')
     if (!check.isValid) {
       setTab('form')
       setActive(check.componentId ?? null)
@@ -181,6 +186,26 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
       notify.failed(e.message)
     } finally {
       setBusy(false)
+    }
+  }
+  /** Code the pages can show goes back to the pages; the rest stays code. */
+  const applyCode = (json: any) => {
+    past.current = [...past.current.slice(-29), latest.current]
+    setCanUndo(true)
+    const next = open({ ...form, flow_json: json })
+    setDraft((d) => ({ ...d, screens: next.screens, code: next.code }))
+  }
+  const tryAtMeta = async () => {
+    // Opened at once: browsers block a window that comes after the wait
+    const page = window.open('', '_blank')
+    try {
+      await save()
+      const { url } = await api(`/api/whatsapp/flows/${form.id}/preview`, organizationId, { method: 'POST' })
+      if (page) page.location.href = url
+      else notify.info('Aperçu prêt', undefined, { label: 'Ouvrir', onClick: () => window.open(url, '_blank') })
+    } catch (e: any) {
+      page?.close()
+      notify.failed('Aperçu indisponible', e.message)
     }
   }
   const destroy = async () => {
@@ -223,13 +248,15 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
           <span role="status" className={cn('hidden text-[12.5px] sm:block', saving === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>{note}</span>
         </div>
         {canEdit && <Button variant="ghost" size="icon" aria-label="Annuler la dernière modification" title="Annuler" className="max-sm:hidden" disabled={!canUndo} onClick={undo}><Icon name="undo" size={19} /></Button>}
-        <Button variant="secondary" className="max-sm:hidden" onClick={() => setTrying(true)}><Icon name="play" size={17} />Essayer</Button>
+        <Button variant="secondary" className="max-sm:hidden" onClick={() => (draft.code ? void tryAtMeta() : setTrying(true))}><Icon name="play" size={17} />Essayer</Button>
         {canEdit && (!live || pending) && <Button loading={busy} onClick={() => void publish()}>Publier</Button>}
-        <Menu trigger={<Button variant="ghost" size="icon" aria-label="Plus" className={cn(!canEdit && 'sm:hidden')}><MoreHorizontal className="size-5" /></Button>}>
+        <Menu trigger={<Button variant="ghost" size="icon" aria-label="Plus" ><MoreHorizontal className="size-5" /></Button>}>
           <span className="sm:hidden">
-            <MenuItem onClick={() => setTrying(true)}><Icon name="play" size={18} />Essayer</MenuItem>
+            <MenuItem onClick={() => (draft.code ? void tryAtMeta() : setTrying(true))}><Icon name="play" size={18} />Essayer</MenuItem>
             {canEdit && <MenuItem disabled={!canUndo} onClick={undo}><Icon name="undo" size={18} />Annuler la modification</MenuItem>}
           </span>
+          {canEdit && !draft.code && <MenuItem onClick={() => void tryAtMeta()}><Icon name="eye" size={18} />Aperçu chez Meta</MenuItem>}
+          <MenuItem onClick={() => setCoding(true)}><Icon name="code" size={18} />Code</MenuItem>
           {canEdit && <MenuItem danger onClick={() => setDeleting(true)}><Icon name="trash" size={18} />Supprimer</MenuItem>}
         </Menu>
       </header>
@@ -238,7 +265,7 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
         <div className="mx-auto w-full max-w-[560px] px-4 pb-32 pt-1 sm:px-6" onClick={(e) => e.target === e.currentTarget && activate(null)}>
           <Segmented className="mx-auto mb-6" label="Vue" options={[{ value: 'form', label: 'Formulaire' }, { value: 'answers', label: 'Réponses', count: answers.length }]} value={tab} onChange={setTab} />
           {tab === 'answers' ? (
-            <Answers name={name} fields={formFields({ _whatooz_visual_state: screens })} answers={answers} online={live} />
+            <Answers name={name} fields={formFields(draft.code ?? { _whatooz_visual_state: screens })} answers={answers} online={live} organizationId={organizationId} />
           ) : (
             <div onClick={(e) => e.target === e.currentTarget && activate(null)}>
               {/* What the customer receives first */}
@@ -252,7 +279,13 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
                 </div>
               </section>
 
-              {screens.map((s, i) => (
+              {draft.code && (
+                <>
+                  <Join />
+                  <CodeForm json={draft.code} formId={form.id} organizationId={organizationId} canEdit={canEdit} onOpen={() => setCoding(true)} />
+                </>
+              )}
+              {!draft.code && screens.map((s, i) => (
                 <div key={s.id}>
                   <Join />
                   <PageCard index={i} count={screens.length}>
@@ -328,7 +361,7 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
                   </PageCard>
                 </div>
               ))}
-              {canEdit && screens.length < 10 && (
+              {canEdit && !draft.code && screens.length < 10 && (
                 <>
                   <Join />
                   <button type="button" onClick={() => { play('drop'); change([...screens, newPage()]) }} className="press mx-auto flex h-11 items-center gap-2 rounded-full bg-card px-5 text-[14px] font-medium shadow-card hover:shadow-[0_6px_20px_-10px_rgb(0_0_0/0.25)]">
@@ -342,6 +375,7 @@ export function FormEditor({ form, answers, organizationId, canEdit }: { form: F
         </div>
       </div>
 
+      <CodeEditor open={coding} onOpenChange={setCoding} canEdit={canEdit} code={coding ? writeCode(draft.code ?? FlowJsonSerializer.serialize(withNames(screens))) : ''} onApply={applyCode} />
       <FormPreview screens={screens} open={trying} onOpenChange={setTrying} />
       <Dialog open={online} onOpenChange={setOnline} title="Formulaire en ligne" description="Vos clients peuvent y répondre dans WhatsApp.">
         <List className="mb-0 [&>div]:bg-secondary/50 [&>div]:shadow-none">

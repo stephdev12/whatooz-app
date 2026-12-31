@@ -13,6 +13,7 @@ import { decrypt } from '@/lib/whatsapp/encryption'
 import { recordOutbound } from '@/lib/whatsapp/outbound'
 import { ASK_NUMBER } from '@/lib/whatsapp/texts'
 import { sendContactRequest, sendFlowMessage, sendMediaMessage, sendProductMessage, sendTemplateMessage, sendTextMessage } from '@/lib/whatsapp/meta-api'
+import { openingOf } from '@/lib/whatsapp/flows/code'
 
 export const dynamic = 'force-dynamic'
 
@@ -127,7 +128,7 @@ export async function POST(request: Request) {
           headerText: meta.header_text || undefined,
           headerImageUrl: meta.header_image_url || undefined,
           footerText: meta.footer_text || undefined,
-          screen: flow.flow_json?.screens?.[0]?.id || 'INIT',
+          ...openingOf(flow.flow_json),
           mode: flow.status === 'DRAFT' ? 'draft' : undefined,
         })
         break

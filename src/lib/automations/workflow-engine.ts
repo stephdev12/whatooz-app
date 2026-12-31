@@ -5,6 +5,7 @@ import {
   sendTemplateMessage,
   sendFlowMessage,
   sendProductMessage,
+  sendProductCarousel,
   sendProductListMessage,
   sendCatalogMessage,
 } from '@/lib/whatsapp/meta-api'
@@ -24,6 +25,7 @@ import {
   readRows,
   updateRowByMatch,
 } from '@/lib/integrations/google'
+import { openingOf } from '@/lib/whatsapp/flows/code'
 
 export interface WorkflowEngineConfig {
   accessToken: string
@@ -44,6 +46,10 @@ export interface WorkflowEngineConfig {
  * - {{ variables.VAR_NAME }} or direct {{ VAR_NAME }}
  * - {{ now }}, {{ date }}, {{ time }}
  */
+/** A value put in a sentence: lists are read out, files by their name */
+const written = (v: unknown): string =>
+  Array.isArray(v) ? v.map(written).join(', ') : v && typeof v === 'object' ? String((v as any).file_name ?? (v as any).title ?? (v as any).name ?? JSON.stringify(v)) : String(v)
+
 export function interpolateVariables(text: string, context: WorkflowExecutionContext): string {
   if (!text || typeof text !== 'string') return text
 
@@ -88,12 +94,12 @@ export function interpolateVariables(text: string, context: WorkflowExecutionCon
     if (trimmed.startsWith('flow.response.') && context.flowResponse) {
       const key = trimmed.replace('flow.response.', '').trim()
       const val = context.flowResponse[key]
-      return val !== undefined && val !== null ? String(val) : ''
+      return val !== undefined && val !== null ? written(val) : ''
     }
     if (trimmed.startsWith('flow.') && context.flowResponse) {
       const key = trimmed.replace('flow.', '').trim()
       const val = context.flowResponse[key]
-      if (val !== undefined && val !== null) return String(val)
+      if (val !== undefined && val !== null) return written(val)
     }
 
     // 3. Step execution results: {{ steps.NODE_ID.some_key }}
@@ -104,28 +110,28 @@ export function interpolateVariables(text: string, context: WorkflowExecutionCon
         if (!curr || typeof curr !== 'object') return ''
         curr = curr[p]
       }
-      return curr !== undefined && curr !== null ? String(curr) : ''
+      return curr !== undefined && curr !== null ? written(curr) : ''
     }
 
     // 4. Custom context variables: {{ variables.some_key }}
     if (trimmed.startsWith('variables.') && context.variables) {
       const key = trimmed.replace('variables.', '').trim()
       const val = context.variables[key]
-      return val !== undefined && val !== null ? String(val) : ''
+      return val !== undefined && val !== null ? written(val) : ''
     }
 
     // 5. Direct variable lookup without prefix (from variables, flowResponse or order)
     if (context.variables && trimmed in context.variables) {
       const val = context.variables[trimmed]
-      if (val !== undefined && val !== null) return String(val)
+      if (val !== undefined && val !== null) return written(val)
     }
     if (context.flowResponse && trimmed in context.flowResponse) {
       const val = context.flowResponse[trimmed]
-      if (val !== undefined && val !== null) return String(val)
+      if (val !== undefined && val !== null) return written(val)
     }
     if (context.order && trimmed in context.order) {
       const val = context.order[trimmed]
-      if (val !== undefined && val !== null) return String(val)
+      if (val !== undefined && val !== null) return written(val)
     }
 
     // 6. Fallback: search in context directly
@@ -136,7 +142,7 @@ export function interpolateVariables(text: string, context: WorkflowExecutionCon
       current = current[part]
     }
     if (current !== undefined && current !== null && typeof current !== 'object') {
-      return String(current)
+      return written(current)
     }
 
     return match
@@ -335,7 +341,6 @@ export async function executeActionNode(
         throw new Error('Publiez d’abord ce formulaire')
       }
 
-      const firstScreen = flowRow?.flow_json?.screens?.[0]?.id || 'SCREEN_1'
       // Unique per send: the Flow response is matched back to this run through it
       const flowToken = `${metaFlowId}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
 
@@ -346,7 +351,7 @@ export async function executeActionNode(
         flowId: metaFlowId,
         flowToken,
         flowCta,
-        screen: firstScreen,
+        ...openingOf(flowRow?.flow_json),
         bodyText,
       })
 
@@ -370,7 +375,9 @@ export async function executeActionNode(
       const res =
         ids.length === 1
           ? await sendProductMessage({ ...common, productRetailerId: ids[0], bodyText: bodyText || undefined })
-          : await sendProductListMessage({
+          : payload.layout === 'carousel' && ids.length <= 10
+            ? await sendProductCarousel({ ...common, retailerIds: ids, bodyText: bodyText || 'Voici notre sélection.' })
+            : await sendProductListMessage({
               ...common,
               headerText: 'Nos articles',
               bodyText: bodyText || 'Voici notre sélection.',

@@ -53,19 +53,8 @@ export function useApprovedTemplates(organizationId: string, active = true) {
 
 /** Choose a template, fill in its blanks, send. */
 export function TemplatePicker({ organizationId, contactName, sending, onSend }: { organizationId: string; contactName?: string | null; sending?: boolean; onSend: (t: ReadyTemplate, filling: Filling, preview: string) => void }) {
-  const { activeOrganization } = useOrganization()
   const templates = useApprovedTemplates(organizationId)
   const [picked, setPicked] = useState<ReadyTemplate | null>(null)
-  const [filling, setFilling] = useState<Filling>({})
-
-  // The person is known: their name is written in, and can still be changed
-  const fill = (components: any[]): Filling =>
-    Object.fromEntries(
-      Object.entries(defaultFilling(components)).flatMap(([key, f]) => {
-        const said = valueOf(f, { name: contactName }, activeOrganization?.name ?? '')
-        return said ? [[key, { source: 'custom', customText: said }]] : []
-      })
-    )
 
   if (!templates) return <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-16 rounded-2xl" />)}</div>
   if (!templates.length)
@@ -82,10 +71,7 @@ export function TemplatePicker({ organizationId, contactName, sending, onSend }:
           <li key={t.id}>
             <button
               type="button"
-              onClick={() => {
-                setFilling(fill(t.components))
-                setPicked(t)
-              }}
+              onClick={() => setPicked(t)}
               className="w-full rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-muted active:bg-secondary"
             >
               <span className="block text-[14.5px] font-medium">{templateTitle(t)}</span>
@@ -96,24 +82,44 @@ export function TemplatePicker({ organizationId, contactName, sending, onSend }:
       </ul>
     )
 
-  const fields = templateFields(picked.components)
-  const missing = missingFields(picked.components, filling)
-  const text = bodyOf(picked.components).replace(/\{\{\s*[\w-]+\s*\}\}/g, ((i) => () => filling[`body_${++i}`]?.customText || '…')(0))
+  return (
+    <FillTemplate template={picked} contactName={contactName} sending={sending} onSend={onSend}>
+      <button type="button" onClick={() => setPicked(null)} className="press -ml-1 mb-3 flex items-center gap-1 text-[13.5px] text-muted-foreground hover:text-foreground">
+        <ChevronLeft className="size-4" /> {templateTitle(picked)}
+      </button>
+    </FillTemplate>
+  )
+}
+
+/** The message with its blanks to fill in, for one person. */
+export function FillTemplate({ template, contactName, sending, ready = true, onSend, children }: { template: ReadyTemplate; contactName?: string | null; sending?: boolean; ready?: boolean; onSend: (t: ReadyTemplate, filling: Filling, preview: string) => void; children?: React.ReactNode }) {
+  const { activeOrganization } = useOrganization()
+  // The person is known: their name is written in, and can still be changed
+  const [filling, setFilling] = useState<Filling>(() =>
+    Object.fromEntries(
+      Object.entries(defaultFilling(template.components)).flatMap(([key, f]) => {
+        const said = valueOf(f, { name: contactName }, activeOrganization?.name ?? '')
+        return said ? [[key, { source: 'custom', customText: said }]] : []
+      })
+    )
+  )
+  const fields = templateFields(template.components)
+  const missing = missingFields(template.components, filling)
+  const text = bodyOf(template.components).replace(/\{\{\s*[\w-]+\s*\}\}/g, ((i) => () => filling[`body_${++i}`]?.customText || '…')(0))
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        onSend(picked, filling, text)
+        onSend(template, filling, text)
       }}
       className="animate-in-up"
     >
-      <button type="button" onClick={() => setPicked(null)} className="press -ml-1 mb-3 flex items-center gap-1 text-[13.5px] text-muted-foreground hover:text-foreground">
-        <ChevronLeft className="size-4" /> {templateTitle(picked)}
-      </button>
+      {children}
       <p className="mb-5 whitespace-pre-wrap rounded-[20px] rounded-br-[7px] bg-bubble-out px-4 py-2.5 text-[14.5px] leading-relaxed">{text}</p>
       <div className="space-y-4">
         {fields.map((f, i) => {
           const set = (customText: string) => setFilling((now) => ({ ...now, [f.key]: { source: 'custom', customText } }))
+          if (f.kind === 'products') return <p key={f.key} className="text-[13.5px] text-muted-foreground">Choisissez d’abord ses produits dans Diffusions, Modèles.</p>
           return f.kind === 'image' || f.kind === 'video' || f.kind === 'document' ? (
             <div key={f.key} className="space-y-1.5">
               <p className="text-[13px] font-medium">{f.label}</p>
@@ -126,7 +132,7 @@ export function TemplatePicker({ organizationId, contactName, sending, onSend }:
           )
         })}
       </div>
-      <Button type="submit" size="lg" className="mt-6 w-full" disabled={missing.length > 0} loading={sending}>
+      <Button type="submit" size="lg" className="mt-6 w-full" disabled={missing.length > 0 || !ready} loading={sending}>
         Envoyer
       </Button>
     </form>

@@ -1,6 +1,6 @@
 export type TemplateStatus = 'DRAFT' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAUSED' | 'DISABLED'
 export type TemplateCategory = 'MARKETING' | 'UTILITY' | 'AUTHENTICATION'
-export type TemplateType = 'STANDARD' | 'MEDIA_CAROUSEL'
+export type TemplateType = 'STANDARD' | 'MEDIA_CAROUSEL' | 'PRODUCT_CAROUSEL'
 
 export interface TemplateVariable {
   id: string
@@ -28,13 +28,22 @@ export type TemplateButton =
   | { type: 'QUICK_REPLY'; text: string }
   | { type: 'URL'; text: string; url: string; variables?: TemplateVariable[] }
   | { type: 'PHONE_NUMBER'; text: string; phoneNumber: string }
-  | { type: 'FLOW'; text: string; flow: { flowId?: string; screen?: string } }
+  | { type: 'FLOW'; text: string; flow: { flowId?: string; screen?: string; /** Its first page waits for live data */ exchange?: boolean } }
   | { type: 'COPY_CODE'; text?: string; example: string }
 
 export interface CarouselCard {
   media: { type: 'IMAGE' | 'VIDEO'; mediaUrl?: string; mediaHandle?: string; mediaFilename?: string }
   body?: string
   buttons: TemplateButton[]
+}
+
+/** A product of the Meta catalog. Chosen freely: Meta only approves the message around it. */
+export interface CarouselProduct {
+  retailerId: string
+  catalogId: string
+  name: string
+  imageUrl?: string
+  price?: string
 }
 
 /** What the editor saves. */
@@ -50,7 +59,7 @@ export interface TemplateDefinition {
   body: { text: string; parameterFormat?: 'POSITIONAL' | 'NAMED'; variables?: TemplateVariable[] }
   footer?: { text: string }
   buttons?: TemplateButton[]
-  carousel?: { type: 'MEDIA'; cards: CarouselCard[] }
+  carousel?: { type: 'MEDIA' | 'PRODUCT'; cards: CarouselCard[]; products?: CarouselProduct[] }
   /** Changed since Meta last saw it */
   pending?: boolean
 }

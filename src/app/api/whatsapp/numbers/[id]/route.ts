@@ -1,3 +1,4 @@
+import { shareKey } from '@/lib/whatsapp/flows/live'
 import { NextResponse } from 'next/server'
 import { requireOrgMember } from '@/lib/auth/guard'
 import { supabaseAdmin } from '@/lib/supabase/admin'
@@ -30,6 +31,7 @@ export async function POST(request: Request, { params }: Params) {
     const phone = await verifyPhoneNumber({ phoneNumberId: o.number.phone_number_id, accessToken })
     await subscribeWabaToApp({ wabaId: o.number.waba_id, accessToken })
     const pin = await activate(phone, accessToken, given ?? (o.number.two_step_pin_encrypted ? decrypt(o.number.two_step_pin_encrypted) : undefined))
+    await shareKey(o.orgId, { phoneNumberId: o.number.phone_number_id, accessToken }).catch((e) => console.warn('[Numbers] forms key refused', e?.message))
     const { data, error } = await update(o.number.id, { ...(pin && { two_step_pin_encrypted: encrypt(pin) }), coexists: Boolean(phone.is_on_biz_app), disconnect_reason: null, display_phone_number: phone.display_phone_number, verified_name: phone.verified_name ?? null, quality_rating: phone.quality_rating ?? null, connected: true })
     if (error) throw error
     return NextResponse.json({ number: data })

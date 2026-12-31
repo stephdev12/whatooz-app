@@ -5,6 +5,8 @@ const TEXTS = ['TextHeading', 'TextSubheading', 'TextBody', 'TextCaption']
 const CHOICES = ['Dropdown', 'RadioButtons', 'RadioButtonsGroup', 'CheckboxGroup']
 /** Longest names Meta accepts on the field itself */
 export const LABEL_LIMIT: Record<string, number> = { TextInput: 20, TextArea: 20, Dropdown: 20, RadioButtons: 30, RadioButtonsGroup: 30, CheckboxGroup: 30, DatePicker: 40, Footer: 35, TextHeading: 80 }
+/** A file answer cannot travel from page to page: the last one reads it where it was given */
+export const isPicker = (c: { type: string }) => c.type === 'PhotoPicker' || c.type === 'DocumentPicker'
 const SHORT_NAME: Record<string, string> = { Dropdown: 'Choisir', RadioButtons: 'Votre choix', RadioButtonsGroup: 'Votre choix', CheckboxGroup: 'Vos choix' }
 
 const isQuestion = (c: VisualComponent) => Boolean(c.name) && !TEXTS.includes(c.type) && c.type !== 'Footer'
@@ -30,12 +32,17 @@ function serialize(screens: VisualScreen[], version: FlowVersion = '6.0'): Recor
   // Letters and underscores only, and never twice the same
   const ids = pages.map((_, i) => `SCREEN_${String.fromCharCode(65 + (i % 26))}${i >= 26 ? String.fromCharCode(65 + Math.floor(i / 26) - 1) : ''}`)
   const before: VisualComponent[] = []
+  const files: [string, string][] = []
 
   const metaScreens = pages.map((page, i) => {
     const last = i === pages.length - 1
     const own = page.components.filter(isQuestion)
     // Everything already answered goes along: the last page sends it all
-    const payload = Object.fromEntries([...before.map((c) => [c.name!, `\${data.${c.name}}`]), ...own.map((c) => [c.name!, `\${form.${c.name}}`])])
+    const payload = Object.fromEntries([
+      ...before.map((c) => [c.name!, `\${data.${c.name}}`]),
+      ...own.filter((c) => last || !isPicker(c)).map((c) => [c.name!, `\${form.${c.name}}`]),
+      ...(last ? files : []),
+    ])
     const action = last ? { name: 'complete', payload } : { name: 'navigate', next: { type: 'screen', name: ids[i + 1] }, payload }
     const footer = page.components.find((c) => c.type === 'Footer')
     const screen = {
@@ -57,7 +64,8 @@ function serialize(screens: VisualScreen[], version: FlowVersion = '6.0'): Recor
         ],
       },
     }
-    before.push(...own)
+    before.push(...own.filter((c) => !isPicker(c)))
+    files.push(...own.filter(isPicker).map((c): [string, string] => [c.name!, `\${screen.${ids[i]}.form.${c.name}}`]))
     return screen
   })
 
@@ -70,9 +78,17 @@ function serialize(screens: VisualScreen[], version: FlowVersion = '6.0'): Recor
   }
 }
 
+/** How many files a question takes */
+export const filesOf = (c: { max_files?: number }) => Math.min(10, Math.max(1, c.max_files ?? 1))
+
 function component(c: VisualComponent): Record<string, any>[] {
   const label = (c.label ?? '').trim()
   if (TEXTS.includes(c.type)) return label ? [{ type: c.type, text: label }] : []
+  if (isPicker(c)) {
+    const what = c.type === 'PhotoPicker' ? 'photos' : 'documents'
+    const note = c.helper_text?.trim()
+    return [{ type: c.type, name: c.name, label: label.slice(0, 80), ...(note && { description: note.slice(0, 300) }), [`min-uploaded-${what}`]: c.required ? 1 : 0, [`max-uploaded-${what}`]: filesOf(c), 'max-file-size-kb': 10240 }]
+  }
   const type = c.type === 'RadioButtons' ? 'RadioButtonsGroup' : c.type
   // A question longer than Meta allows is written above its field
   const long = label.length > (LABEL_LIMIT[c.type] ?? Infinity)
@@ -110,6 +126,11 @@ function deserialize(flowJson: any): VisualScreen[] {
           ...(Array.isArray(options) && { options }),
           ...(help && { helper_text: help }),
           ...(input && { input_type: input }),
+          ...(isPicker(c) && {
+            required: Number(c['min-uploaded-photos'] ?? c['min-uploaded-documents'] ?? 0) > 0,
+            max_files: Math.min(10, Number(c['max-uploaded-photos'] ?? c['max-uploaded-documents'] ?? 10)),
+            ...(c.description && { helper_text: c.description }),
+          }),
         })
       })
     visit(s.layout?.children)

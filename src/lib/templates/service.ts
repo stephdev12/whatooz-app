@@ -18,7 +18,9 @@ export async function saveTemplateDraft(organizationId: string, template: Templa
   if (known?.status === 'PENDING') throw new Error('Meta examine ce modèle : attendez sa réponse avant de le modifier.')
   // Meta does not let these change afterwards
   const fixed = known?.meta_template_id ? { name: known.name, language: known.language, ...(known.status === 'APPROVED' && { category: known.category }) } : {}
-  const definition = { ...template, ...fixed, ...(known?.meta_template_id && { pending: true }) }
+  const definition: TemplateDefinition = { ...template, ...fixed }
+  // Our own notes (a title, the products chosen) change nothing for Meta
+  if (known?.meta_template_id) definition.pending = known.definition_json?.pending || !known.definition_json || JSON.stringify(compileTemplate(definition)) !== JSON.stringify(compileTemplate(known.definition_json)) || undefined
   const row = {
     organization_id: organizationId,
     name: definition.name,
@@ -60,7 +62,7 @@ async function withMedia(organizationId: string, t: TemplateDefinition, accessTo
   }
   const header = t.header && 'mediaUrl' in t.header ? await give(t.header) : t.header
   const cards = t.carousel?.cards.length ? await Promise.all(t.carousel.cards.map(async (c) => ({ ...c, media: await give(c.media) }))) : undefined
-  return { ...t, header, ...(cards && { carousel: { type: 'MEDIA', cards } }) }
+  return { ...t, header, ...(cards && { carousel: { type: 'MEDIA' as const, cards } }) }
 }
 
 /** Checks the template and sends it to Meta for approval, the first time or after a change. */

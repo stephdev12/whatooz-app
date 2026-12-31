@@ -21,6 +21,8 @@ export const KINDS: Kind[] = [
   { key: 'number', type: 'TextInput', input: 'number', label: 'Nombre', icon: 'keyboard', placeholder: 'Combien ?' },
   { key: 'phone', type: 'TextInput', input: 'phone', label: 'Téléphone', icon: 'phone', placeholder: 'Votre numéro' },
   { key: 'email', type: 'TextInput', input: 'email', label: 'E-mail', icon: 'letter', placeholder: 'Votre e-mail' },
+  { key: 'photo', type: 'PhotoPicker', label: 'Photo', icon: 'camera', placeholder: 'Envoyez une photo du modèle' },
+  { key: 'document', type: 'DocumentPicker', label: 'Document', icon: 'file', placeholder: 'Joignez votre justificatif' },
   { key: 'agree', type: 'OptIn', label: 'Accord', icon: 'agreement', placeholder: 'J’accepte de recevoir vos nouvelles' },
   { key: 'title', type: 'TextHeading', label: 'Titre', icon: 'title', placeholder: 'Un titre' },
   { key: 'text', type: 'TextBody', label: 'Texte', icon: 'text', placeholder: 'Une explication' },

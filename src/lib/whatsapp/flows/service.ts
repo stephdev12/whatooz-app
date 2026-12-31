@@ -2,11 +2,14 @@ import { supabaseAdmin } from '@/lib/supabase/admin'
 import {
   createWabaFlow,
   deleteWabaFlow,
-  getWabaFlowDetails,
+  getFlowPreview,
+  getWabaFlowJson,
   listWabaFlows,
   publishWabaFlow,
   updateWabaFlowJson,
 } from '@/lib/whatsapp/meta-api'
+import { isLive } from './code'
+import { connectLive } from './live'
 import { getWabaAccount, NotConnectedError } from '@/lib/whatsapp/account'
 
 export { flowJsonFromScreens, screensFromSimple, slug, type SimpleScreen } from './build'
@@ -131,9 +134,11 @@ export async function updateFlow(
       } else if (input.flowJson || flowJson._ui_meta.pending || row.status !== 'PUBLISHED') {
         await updateWabaFlowJson({ flowId: row.meta_flow_id, accessToken, flowJson })
       }
+      const metaFlowId = (sync.meta_flow_id as string) || row.meta_flow_id
+      if (isLive(flowJson)) await connectLive(organizationId, { id: row.id, metaFlowId, accessToken })
       if (input.publish) {
         try {
-          await publishWabaFlow({ flowId: (sync.meta_flow_id as string) || row.meta_flow_id, accessToken })
+          await publishWabaFlow({ flowId: metaFlowId, accessToken })
           sync.status = 'PUBLISHED'
           sync.flow_json = { ...flowJson, _ui_meta: { ...flowJson._ui_meta, pending: undefined } }
         } catch (e) {
@@ -147,6 +152,18 @@ export async function updateFlow(
     if (Object.keys(sync).length) await supabaseAdmin.from('whatsapp_flows').update(sync).eq('id', row.id)
   }
   return { flow: await getFlow(organizationId, row.id), warning }
+}
+
+/** Sends the current version to Meta as a draft, then gives its page to try it. */
+export async function previewFlow(organizationId: string, id: string) {
+  const row = await getFlow(organizationId, id)
+  if (!row) return null
+  const { _whatooz_visual_state, _ui_meta, ...flowJson } = row.flow_json ?? {}
+  const result = await updateFlow(organizationId, id, { flowJson: { ...flowJson, ...(_whatooz_visual_state && { _whatooz_visual_state }) } })
+  const metaFlowId = result?.flow?.meta_flow_id
+  if (result?.warning || !metaFlowId) throw new Error(result?.warning ?? 'Reliez d’abord votre WhatsApp.')
+  const { accessToken } = await getWabaAccount(organizationId)
+  return getFlowPreview({ flowId: metaFlowId, accessToken })
 }
 
 export async function deleteFlow(organizationId: string, id: string) {
@@ -188,8 +205,7 @@ export async function listFlows(organizationId: string) {
         known.validation_errors = mf.validation_errors ?? []
         continue
       }
-      const details: any = await getWabaFlowDetails({ flowId: mf.id, accessToken }).catch(() => null)
-      const json = details?.flow_json
+      const json = await getWabaFlowJson({ flowId: mf.id, accessToken }).catch(() => null)
       const { data: imported } = await supabaseAdmin
         .from('whatsapp_flows')
         .insert({
@@ -198,7 +214,7 @@ export async function listFlows(organizationId: string) {
           name: mf.name,
           categories: mf.categories || ['OTHER'],
           status: mf.status,
-          flow_json: (typeof json === 'string' ? JSON.parse(json) : json) ?? { version: '6.0', screens: [] },
+          flow_json: json ?? { version: '6.0', screens: [] },
         })
         .select()
         .single()

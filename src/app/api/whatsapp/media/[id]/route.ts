@@ -69,9 +69,11 @@ export async function GET(
 
     // 3. Proxy the response
     const headers = new Headers()
-    if (mimeType) {
-      headers.set('Content-Type', mimeType)
-    }
+    // Sent by a customer: shown when it is a plain picture, sound, film or PDF, saved otherwise
+    const shown = /^(image\/(jpeg|png|gif|webp|avif|heic|heif|bmp|tiff)|audio\/[\w.+-]+|video\/[\w.+-]+|application\/pdf)\b/i.test(mimeType ?? '')
+    headers.set('Content-Type', shown ? mimeType : 'application/octet-stream')
+    if (!shown) headers.set('Content-Disposition', 'attachment')
+    headers.set('X-Content-Type-Options', 'nosniff')
     headers.set('Cache-Control', 'private, max-age=86400')
 
     return new NextResponse(fileRes.body, {

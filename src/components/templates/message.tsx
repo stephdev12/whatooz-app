@@ -58,7 +58,15 @@ export function TemplateMessage({ components, filling = {}, person, organization
       </div>
       {carousel && (
         <div className="no-scrollbar mt-1.5 flex gap-1.5 overflow-x-auto">
-          {carousel.cards.map((card: any, i: number) => {
+          {carousel.products?.map((p: any) => (
+            <div key={p.retailerId} className="w-40 shrink-0 overflow-hidden rounded-[18px] bg-bubble-out">
+              <Media format="IMAGE" src={p.imageUrl} className="h-36" />
+              <p className="truncate px-3 pt-2 text-[13.5px] font-medium">{p.name}</p>
+              <p className="px-3 pb-2 text-[12.5px] text-muted-foreground">{p.price}</p>
+              <Buttons buttons={[{ type: 'SPM', text: 'Voir' }]} />
+            </div>
+          ))}
+          {!carousel.products && carousel.cards.map((card: any, i: number) => {
             const find = (type: string) => card.components.find((c: any) => c.type?.toUpperCase() === type)
             const media = find('HEADER')
             return (

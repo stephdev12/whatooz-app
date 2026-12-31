@@ -50,11 +50,13 @@ export const COMPONENT_MIN_VERSION: Record<ComponentType, FlowVersion> = {
   
   // Introduced in 3.0+
   EmbeddedLink: '3.0',
+
+  // Introduced in 4.0+
+  PhotoPicker: '4.0',
+  DocumentPicker: '4.0',
   
   // Introduced in 5.0+
   NavigationList: '5.0',
-  PhotoPicker: '5.0',
-  DocumentPicker: '5.0',
   Scale: '5.0'
 };
 

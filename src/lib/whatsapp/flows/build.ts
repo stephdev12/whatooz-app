@@ -7,7 +7,7 @@ export interface SimpleScreen {
   title: string
   button?: string
   fields: {
-    type: 'titre' | 'texte' | 'champ' | 'paragraphe' | 'choix_unique' | 'choix_multiple' | 'liste' | 'date' | 'accord'
+    type: 'titre' | 'texte' | 'champ' | 'paragraphe' | 'choix_unique' | 'choix_multiple' | 'liste' | 'date' | 'photo' | 'document' | 'accord'
     label: string
     name?: string
     required?: boolean
@@ -25,6 +25,8 @@ const FIELD_TYPES: Record<SimpleScreen['fields'][number]['type'], ComponentType>
   choix_multiple: 'CheckboxGroup',
   liste: 'Dropdown',
   date: 'DatePicker',
+  photo: 'PhotoPicker',
+  document: 'DocumentPicker',
   accord: 'OptIn',
 }
 

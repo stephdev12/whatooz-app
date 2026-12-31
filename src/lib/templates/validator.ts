@@ -47,7 +47,13 @@ export function validateTemplate(t: TemplateDefinition): ValidationResult {
   }
 
   const cards = t.carousel?.cards
-  if (cards?.length) {
+  if (t.carousel?.type === 'PRODUCT') {
+    const products = t.carousel.products ?? []
+    if (products.length < 2) fail('products', 'Choisissez au moins deux produits.')
+    if (products.length > 10) fail('products', 'Dix produits au maximum.')
+    if (new Set(products.map((p) => p.catalogId)).size > 1) fail('products', 'Les produits doivent venir du même catalogue.')
+    if (t.category !== 'MARKETING') fail('category', 'Meta accepte les produits à défiler seulement dans une promotion.')
+  } else if (cards?.length) {
     if (cards.length < 2) fail('cards', 'Un carrousel demande au moins deux cartes.')
     if (cards.length > 10) fail('cards', 'Dix cartes au maximum.')
     cards.forEach((c, i) => {

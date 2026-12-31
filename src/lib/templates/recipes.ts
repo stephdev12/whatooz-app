@@ -38,6 +38,13 @@ export const TEMPLATE_RECIPES: TemplateRecipe[] = [
     }),
   },
   {
+    id: 'produits', title: 'Produits du catalogue', hint: 'À défiler, avec leur fiche', icon: 'product', tone: 'orange',
+    make: make('MARKETING', 'Bonjour {{1}}, voici une sélection pour vous. Touchez un article pour le voir de près.', [first], {
+      type: 'PRODUCT_CAROUSEL',
+      carousel: { type: 'PRODUCT', cards: [], products: [] },
+    }),
+  },
+  {
     id: 'relance_panier', title: 'Relance de panier', hint: 'Pour un achat resté en suspens', icon: 'cart', tone: 'amber',
     make: make('MARKETING', 'Bonjour {{1}}, votre panier vous attend encore. Il reste quelques pièces, voulez-vous le finaliser ?', [first], { footer: STOP, buttons: [reply('Finaliser'), reply('J’ai une question')] }),
   },

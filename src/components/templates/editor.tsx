@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, MoreHorizontal, Plus, X } from 'lucide-react'
 import { Button, buttonClass } from '@/components/ui/button'
-import { Confirm } from '@/components/ui/dialog'
+import { Confirm, Dialog } from '@/components/ui/dialog'
 import { FileField } from '@/components/ui/file-field'
 import { Icon } from '@/components/ui/icon'
 import { Input } from '@/components/ui/input'
@@ -14,7 +14,9 @@ import { List } from '@/components/ui/page'
 import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
 import { TokenField } from '@/components/ui/token-field'
+import { ProductGrid } from '@/components/catalog/product-grid'
 import { api } from '@/lib/api'
+import { formatMoney } from '@/lib/format'
 import { notify } from '@/lib/notify'
 import { play } from '@/lib/sound'
 import { KNOWN_VARIABLES } from '@/lib/templates/recipes'
@@ -27,6 +29,7 @@ import { closeBody, openBody, usedIn } from './body'
 import { TemplateButtons } from './buttons'
 import { useCreateTemplate } from './create'
 import { reasonOf, StateChip } from './state'
+import { TryTemplate } from './try'
 
 type Draft = Omit<TemplateDefinition, 'body'> & { text: string; variables: TemplateVariable[] }
 
@@ -53,10 +56,10 @@ function fromMeta(row: TemplateRow): Partial<TemplateDefinition> {
     body: { text: body?.text ?? '', variables: examples.map((example, i) => ({ id: `info_${i + 1}`, position: i + 1, example })) },
     footer: find('FOOTER') && { text: find('FOOTER').text },
     buttons: (find('BUTTONS')?.buttons ?? []).map(button),
-    ...(cards && { carousel: { type: 'MEDIA', cards: cards.map((c) => { const p = (t: string) => c.components.find((x: any) => x.type?.toUpperCase() === t); return { media: { type: p('HEADER')?.format ?? 'IMAGE' }, body: p('BODY')?.text ?? '', buttons: (p('BUTTONS')?.buttons ?? []).map(button) } as CarouselCard }) } }),
+    ...(cards?.[0]?.components.some((c: any) => c.format?.toUpperCase() === 'PRODUCT') ? { carousel: { type: 'PRODUCT', cards: [], products: [] } } : cards && { carousel: { type: 'MEDIA', cards: cards.map((c) => { const p = (t: string) => c.components.find((x: any) => x.type?.toUpperCase() === t); return { media: { type: p('HEADER')?.format ?? 'IMAGE' }, body: p('BODY')?.text ?? '', buttons: (p('BUTTONS')?.buttons ?? []).map(button) } as CarouselCard }) } }),
   }
 }
-const closeDraft = ({ text, variables, ...rest }: Draft): TemplateDefinition => ({ ...rest, type: rest.carousel?.cards.length ? 'MEDIA_CAROUSEL' : 'STANDARD', body: closeBody(text, variables) })
+const closeDraft = ({ text, variables, ...rest }: Draft): TemplateDefinition => ({ ...rest, type: rest.carousel?.type === 'PRODUCT' ? 'PRODUCT_CAROUSEL' : rest.carousel?.cards.length ? 'MEDIA_CAROUSEL' : 'STANDARD', body: closeBody(text, variables) })
 
 export function TemplateEditor({ template, organizationId, canEdit: allowed }: { template: TemplateRow; organizationId: string; canEdit: boolean }) {
   const router = useRouter()
@@ -66,6 +69,8 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
   const [saving, setSaving] = useState<'idle' | 'busy' | 'saved' | 'failed'>('idle')
   const [busy, setBusy] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [trying, setTrying] = useState(false)
+  const [choosing, setChoosing] = useState(false)
   const [active, setActive] = useState<{ card: number | null; button: number } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const { create } = useCreateTemplate(organizationId)
@@ -151,6 +156,8 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
   // ── Carousel ──
   const cards = draft.carousel?.cards ?? []
   const setCards = (next: CarouselCard[]) => change({ carousel: next.length ? { type: 'MEDIA', cards: next } : undefined })
+  const products = draft.carousel?.type === 'PRODUCT' ? (draft.carousel.products ?? []) : null
+  const plain = !cards.length && !products
   const newCard = (like?: CarouselCard): CarouselCard => ({ media: { type: 'IMAGE' }, body: '', buttons: (like?.buttons ?? []).map((b) => ({ ...b })) })
 
   const send = async () => {
@@ -222,6 +229,8 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
         {canEdit && toSend && <Button loading={busy} onClick={() => void send()}>Faire approuver</Button>}
         {allowed && (
           <Menu trigger={<Button variant="ghost" size="icon" aria-label="Plus"><MoreHorizontal className="size-5" /></Button>}>
+            {row.status === 'APPROVED' && <MenuItem onClick={() => setTrying(true)}><Icon name="phone" size={18} />Envoyer un essai</MenuItem>}
+            {products && canEdit && !known && <MenuItem onClick={() => change({ carousel: undefined })}><Icon name="layers" size={18} />Retirer les produits</MenuItem>}
             <MenuItem onClick={() => { const { name: _, title: __, language, pending: ___, ...copy } = closeDraft(draft); void create('copy', `${title} copie`, copy, language) }}><Icon name="copy" size={18} />Dupliquer</MenuItem>
             <MenuSeparator />
             <MenuItem danger onClick={() => setDeleting(true)}><Icon name="trash" size={18} />Supprimer</MenuItem>
@@ -242,7 +251,7 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
             {/* The message, as the customer will see it */}
             <div className="mx-auto w-full max-w-[340px]">
               <div className="overflow-hidden rounded-[22px] rounded-br-lg bg-card shadow-card">
-                {!cards.length && (
+                {plain && (
                   <div id="t-header" className={cn('p-1.5 pb-0', wrong('header') && 'rounded-t-[22px] shadow-[inset_0_0_0_2px_var(--destructive)]')}>
                     {header.type === 'NONE' ? (
                       canEdit && (
@@ -260,7 +269,8 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
                           <MenuItem onClick={() => change({ header: { type: 'DOCUMENT' } })}><Icon name="file" size={19} />Document</MenuItem>
                           <MenuItem onClick={() => change({ header: { type: 'TEXT', text: '' } })}><Icon name="title" size={19} />Titre</MenuItem>
                           <MenuSeparator />
-                          <MenuItem onClick={() => change({ carousel: { type: 'MEDIA', cards: [newCard(), newCard()] } })}><Icon name="layers" size={19} />Plusieurs images à défiler</MenuItem>
+                          <MenuItem onClick={() => change({ carousel: { type: 'MEDIA', cards: [newCard(), newCard()] } })}><Icon name="layers" size={19} />Images à défiler</MenuItem>
+                          <MenuItem onClick={() => { change({ category: 'MARKETING', carousel: { type: 'PRODUCT', cards: [], products: [] } }); setChoosing(true) }}><Icon name="product" size={19} />Produits à défiler</MenuItem>
                         </Menu>
                       )
                     ) : (
@@ -294,7 +304,7 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
                     fieldClassName="rounded-none bg-transparent pl-4 text-[14.5px] leading-[1.5] shadow-none ring-0 focus:bg-transparent focus:ring-0 focus:shadow-none"
                   />
                 </div>
-                {!cards.length && (
+                {plain && (
                   <>
                     {(canEdit || draft.footer?.text) && (
                       <input id="t-footer" value={draft.footer?.text ?? ''} maxLength={60} aria-label="Bas de message" placeholder="Bas de message, facultatif" onChange={(e) => change({ footer: e.target.value ? { text: e.target.value } : undefined })} className="block h-9 w-full bg-transparent px-4 pb-2 text-[12.5px] text-muted-foreground outline-none placeholder:text-muted-foreground/55" />
@@ -344,6 +354,27 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
               </div>
             )}
 
+            {products && (
+              <div id="t-products" className="no-scrollbar relative left-1/2 mt-3 flex w-screen -translate-x-1/2 snap-x gap-3 overflow-x-auto px-[max(16px,calc(50vw-280px))] pb-4">
+                {products.map((p) => (
+                  <div key={p.retailerId} className="w-40 shrink-0 snap-center overflow-hidden rounded-[22px] bg-card shadow-card">
+                    <div className="p-1.5 pb-0">
+                      {p.imageUrl ? <img src={p.imageUrl} alt="" className="h-36 w-full rounded-2xl object-cover" /> : <span className="flex h-36 items-center justify-center rounded-2xl bg-muted"><Icon name="product" tone="gray" size={28} /></span>}
+                    </div>
+                    <p className="truncate px-3.5 pt-2 text-[14px] font-medium">{p.name}</p>
+                    <p className="px-3.5 pb-2.5 text-[13px] text-muted-foreground">{p.price}</p>
+                    <p className="border-t py-2.5 text-center text-[13.5px] font-medium text-[var(--tone-blue)]">Voir</p>
+                  </div>
+                ))}
+                {canEdit && (
+                  <button type="button" onClick={() => setChoosing(true)} className={cn('press flex min-h-44 shrink-0 flex-col items-center justify-center gap-1.5 rounded-[22px] border-2 border-dashed border-foreground/12 text-[13px] font-medium text-muted-foreground hover:text-foreground', products.length ? 'w-28' : 'w-full max-w-[340px]', wrong('products') && 'border-destructive text-destructive')}>
+                    <Icon name={products.length ? 'edit' : 'product'} size={24} />
+                    {products.length ? 'Modifier' : 'Choisir les produits'}
+                  </button>
+                )}
+              </div>
+            )}
+
             {own.length > 0 && (
               <div id="t-variables" className="mt-8">
                 <List title="Vos informations" footer="À préciser au moment d’envoyer. L’exemple aide Meta à comprendre le message." className={cn('mb-0', wrong('variables') && '[&>div]:shadow-[0_0_0_2px_var(--destructive)]')}>
@@ -362,7 +393,7 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
                 <span className="flex-1 text-[14.5px] font-medium">Usage</span>
                 <Segmented
                   label="Usage"
-                  options={[{ value: 'MARKETING', label: 'Promotion' }, { value: 'UTILITY', label: 'Suivi' }]}
+                  options={products ? [{ value: 'MARKETING', label: 'Promotion' }] : [{ value: 'MARKETING', label: 'Promotion' }, { value: 'UTILITY', label: 'Suivi' }]}
                   value={draft.category === 'UTILITY' ? 'UTILITY' : 'MARKETING'}
                   onChange={(category) => canEdit && !(known && row.status === 'APPROVED') && change({ category })}
                   className={cn(known && row.status === 'APPROVED' && 'opacity-60')}
@@ -379,6 +410,15 @@ export function TemplateEditor({ template, organizationId, canEdit: allowed }: {
           </fieldset>
         </div>
       </div>
+      <TryTemplate template={row} organizationId={organizationId} open={trying} onOpenChange={setTrying} />
+      <Dialog open={choosing} onOpenChange={setChoosing} title="Produits à défiler" description="De deux à dix. Vous pourrez les changer sans nouvelle approbation." footer={<Button onClick={() => setChoosing(false)}>Terminé</Button>}>
+        <ProductGrid
+          organizationId={organizationId}
+          max={10}
+          ids={(products ?? []).map((p) => p.retailerId)}
+          onChange={(_, list) => change({ carousel: { type: 'PRODUCT', cards: [], products: list.map((p) => ({ retailerId: p.retailer_id, catalogId: p.catalogId ?? '', name: p.name ?? '', ...(p.image_url && { imageUrl: p.image_url }), ...(p.price != null && { price: formatMoney(Number(p.price), p.currency) }) })) } })}
+        />
+      </Dialog>
       <Confirm open={deleting} onOpenChange={setDeleting} title={`Supprimer « ${title} » ?`} description={known ? 'Il disparaît aussi chez Meta, qui bloque ce nom pendant 30 jours. Les diffusions et automatisations qui l’utilisent ne partiront plus.' : 'Ce brouillon sera perdu.'} action="Supprimer" loading={busy} onConfirm={() => void destroy()} />
     </div>
   )

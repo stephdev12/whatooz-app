@@ -21,7 +21,7 @@ function button(b: TemplateButton): Record<string, any> {
     case 'COPY_CODE':
       return { type: b.type, example: b.example }
     case 'FLOW':
-      return { type: b.type, text: b.text, flow_id: b.flow.flowId, flow_action: 'navigate', navigate_screen: b.flow.screen || 'SCREEN_A' }
+      return { type: b.type, text: b.text, flow_id: b.flow.flowId, ...(b.flow.exchange ? { flow_action: 'data_exchange' } : { flow_action: 'navigate', navigate_screen: b.flow.screen || 'SCREEN_A' }) }
   }
 }
 /** Meta refuses quick replies mixed with the others: they are kept together. */
@@ -32,9 +32,10 @@ const media = (m: { type: string; mediaHandle?: string }) => ({ type: 'HEADER', 
 export function compileTemplate(t: TemplateDefinition): MetaTemplatePayload {
   const components: Record<string, any>[] = []
   const cards = t.carousel?.cards ?? []
+  const products = t.carousel?.type === 'PRODUCT'
   const { header } = t
 
-  if (!cards.length && header && header.type !== 'NONE') {
+  if (!cards.length && !products && header && header.type !== 'NONE') {
     if (header.type === 'TEXT') {
       const examples = inOrder(header.variables).map((v) => v.example)
       components.push({ type: 'HEADER', format: 'TEXT', text: header.text, ...(examples.length && { example: { header_text: examples } }) })
@@ -53,7 +54,11 @@ export function compileTemplate(t: TemplateDefinition): MetaTemplatePayload {
     }),
   })
 
-  if (cards.length) {
+  if (products) {
+    // Two sample cards are enough for the review, whatever the number sent later
+    const card = { components: [{ type: 'HEADER', format: 'PRODUCT' }, { type: 'BUTTONS', buttons: [{ type: 'SPM', text: 'Voir' }] }] }
+    components.push({ type: 'CAROUSEL', cards: [card, card] })
+  } else if (cards.length) {
     components.push({
       type: 'CAROUSEL',
       cards: cards.map((c) => ({
@@ -87,6 +92,7 @@ export function componentsOf(row: { compiled_payload?: any; definition_json?: Te
       const variables = inOrder(known.body.variables)
       return { ...c, labels: variables.map((v) => v.label), sources: variables.map((v) => v.source) }
     }
+    if (c.type === 'CAROUSEL' && known.carousel?.type === 'PRODUCT') return { ...c, products: known.carousel.products ?? [] }
     if (c.type === 'CAROUSEL')
       return { ...c, cards: c.cards.map((card: any, i: number) => ({ ...card, components: card.components.map((p: any) => (p.type === 'HEADER' ? ours(p, known.carousel?.cards[i]?.media) : p)) })) }
     return c

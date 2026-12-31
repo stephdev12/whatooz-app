@@ -1,6 +1,7 @@
 import { randomInt } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkQuota } from '@/lib/quota'
+import { shareKey } from './flows/live'
 import { decrypt, encrypt } from './encryption'
 import { MetaError } from './errors'
 import { debugTokenInfo, getWabaPhoneNumbers, registerNumber, requestAppData, subscribeWabaToApp, type MetaPhoneInfo } from './meta-api'
@@ -126,6 +127,7 @@ export async function linkNumber(input: { organizationId: string; accessToken: s
   }
   // A number linked again after a break can bring its past back; one already here has it
   if (phone.is_on_biz_app && !(existing?.connected && existing.history_state)) await requestPast(phone.id, accessToken)
+  if (!needsPin) await shareKey(organizationId, { phoneNumberId: phone.id, accessToken }).catch((e) => console.warn('[Numbers] forms key refused', e?.message))
   const { data, error } = await supabaseAdmin
     .from('whatsapp_config')
     .update({ connected: listening && !needsPin, ...(pin && { two_step_pin_encrypted: encrypt(pin) }) })

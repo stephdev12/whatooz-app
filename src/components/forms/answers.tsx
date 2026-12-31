@@ -19,16 +19,25 @@ export interface Answer {
   created_at: string
 }
 
+interface SentFile {
+  id: string
+  file_name?: string
+  mime_type?: string
+}
+/** Photos and documents sent with an answer */
+const filesIn = (v: unknown): SentFile[] => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object' && 'id' in x) : [])
+
 const text = (v: unknown, field?: FormField): string => {
   if (v === true || v === 'true') return 'Oui'
   if (v === false || v === 'false') return 'Non'
+  if (filesIn(v).length) return filesIn(v).map((f) => f.file_name || 'Fichier').join(', ')
   if (Array.isArray(v)) return v.map((x) => text(x, field)).join(', ')
   if (v === null || v === undefined || v === '') return ''
   return field?.options.find((o) => o.id === String(v))?.title ?? String(v)
 }
 
 /** What the customers answered: the trend first, then each one. */
-export function Answers({ name, fields, answers, online }: { name: string; fields: FormField[]; answers: Answer[]; online: boolean }) {
+export function Answers({ name, fields, answers, online, organizationId }: { name: string; fields: FormField[]; answers: Answer[]; online: boolean; organizationId: string }) {
   const [open, setOpen] = useState<Answer | null>(null)
   const [all, setAll] = useState(false)
   // Answers to questions removed since are kept too
@@ -122,11 +131,38 @@ export function Answers({ name, fields, answers, online }: { name: string; field
           {columns.map((c) => (
             <div key={c.name}>
               <dt className="text-[13px] text-muted-foreground">{c.label}</dt>
-              <dd className="mt-0.5 whitespace-pre-wrap text-[15px]">{text(open?.response_data?.[c.name], c) || '…'}</dd>
+              <dd className="mt-0.5 whitespace-pre-wrap text-[15px]">
+                {filesIn(open?.response_data?.[c.name]).length ? <Files files={filesIn(open?.response_data?.[c.name])} organizationId={organizationId} /> : text(open?.response_data?.[c.name], c) || '…'}
+              </dd>
             </div>
           ))}
         </dl>
       </Sheet>
     </div>
+  )
+}
+
+function Files({ files, organizationId }: { files: SentFile[]; organizationId: string }) {
+  return (
+    <ul className="mt-1.5 flex flex-wrap gap-2">
+      {files.map((f) => {
+        const url = `/api/whatsapp/media/${f.id}?orgId=${organizationId}`
+        return (
+          <li key={f.id}>
+            <a href={url} target="_blank" rel="noopener noreferrer" title={f.file_name} className="press block overflow-hidden rounded-2xl bg-secondary">
+              {f.mime_type?.startsWith('image/') ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={url} alt={f.file_name ?? 'Photo envoyée'} className="size-28 object-cover" />
+              ) : (
+                <span className="flex h-11 max-w-64 items-center gap-2 px-3.5 text-[13.5px]">
+                  <Icon name="file" size={18} />
+                  <span className="truncate">{f.file_name || 'Document'}</span>
+                </span>
+              )}
+            </a>
+          </li>
+        )
+      })}
+    </ul>
   )
 }

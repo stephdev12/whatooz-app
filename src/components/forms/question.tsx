@@ -9,6 +9,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/menu'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import type { VisualComponent } from '@/lib/whatsapp/flows/validator'
+import { filesOf, isPicker } from '@/lib/whatsapp/flows/parser'
 import { hasChoices, isText, kindOf, KINDS } from './kinds'
 
 /** A text that grows as it is typed, without looking like a field. */
@@ -101,6 +102,12 @@ export function Question({ c, active, canEdit, onActivate, onChange, onRemove, o
           <Icon name={kind?.icon ?? 'text'} size={18} className="text-muted-foreground" />
         </div>
       )}
+      {isPicker(c) && (
+        <div className="mt-2.5 flex h-16 items-center justify-center gap-2.5 rounded-xl text-[13.5px] text-muted-foreground ring-1 ring-inset ring-border">
+          <Icon name={kind?.icon ?? 'file'} size={20} />
+          {filesOf(c) > 1 ? `Jusqu’à ${filesOf(c)} ${c.type === 'PhotoPicker' ? 'photos' : 'documents'}` : c.type === 'PhotoPicker' ? 'Une photo' : 'Un document'}
+        </div>
+      )}
       {hasChoices(c) && (
         <div ref={last} className="mt-2.5 space-y-1">
           {options.map((o, i) => (
@@ -176,7 +183,14 @@ export function Question({ c, active, canEdit, onActivate, onChange, onRemove, o
           <Button variant="ghost" size="icon-sm" aria-label="Supprimer la question" onClick={onRemove}><Icon name="trash" size={17} /></Button>
           <Menu trigger={<Button variant="ghost" size="icon-sm" aria-label="Plus d’options"><MoreHorizontal className="size-4" /></Button>}>
             <MenuItem onClick={onCopy}><Icon name="copy" size={18} />Dupliquer</MenuItem>
-            {['TextInput', 'TextArea', 'DatePicker'].includes(c.type) && <MenuItem onClick={() => onChange({ helper_text: c.helper_text === undefined ? '' : undefined })}><Icon name="help" size={18} />{c.helper_text === undefined ? 'Ajouter une aide' : 'Retirer l’aide'}</MenuItem>}
+            {(['TextInput', 'TextArea', 'DatePicker'].includes(c.type) || isPicker(c)) && <MenuItem onClick={() => onChange({ helper_text: c.helper_text === undefined ? '' : undefined })}><Icon name="help" size={18} />{c.helper_text === undefined ? 'Ajouter une aide' : 'Retirer l’aide'}</MenuItem>}
+            {isPicker(c) && (
+              <>
+                <MenuSeparator />
+                <MenuLabel>Nombre de fichiers</MenuLabel>
+                {[1, 3, 5, 10].map((n) => <MenuItem key={n} checked={filesOf(c) === n} onClick={() => onChange({ max_files: n })}>{n === 1 ? 'Un seul' : `Jusqu’à ${n}`}</MenuItem>)}
+              </>
+            )}
             {pages.length > 0 && (
               <>
                 <MenuSeparator />

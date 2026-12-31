@@ -7,10 +7,11 @@ import { FileField } from '@/components/ui/file-field'
 import { Icon } from '@/components/ui/icon'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/page'
-import { SearchField } from '@/components/ui/search-field'
+import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { TokenField } from '@/components/ui/token-field'
+import { ProductGrid } from '@/components/catalog/product-grid'
 import { bodyOf, templateTitle, useApprovedTemplates } from '@/components/inbox/template-picker'
 import { useLoaded } from '@/hooks/use-loaded'
 import { blockOf, BLOCKS, CONDITION_OPERATORS, duration, needsValue, paymentAmount, productIds, tokenLabel } from '@/lib/automations/blocks'
@@ -294,49 +295,31 @@ const Payment = ({ d, p, setP }: FormProps) => (
 
 function Products({ d, p, setP, set }: FormProps) {
   const { organizationId } = useBuilder()
-  const [query, setQuery] = useState('')
-  const all = useLoaded(
-    `products:${organizationId}`,
-    () => createClient().from('meta_catalog_products').select('retailer_id, name, price, currency, image_url, meta_catalogs(meta_catalog_id)').eq('organization_id', organizationId).order('name').limit(500).then(({ data }) => data ?? []),
-    []
-  ) as any[] | null
   const ids = productIds(d)
-  if (!all) return <Skeleton className="h-60 rounded-2xl" />
-  if (!all.length)
-    return (
-      <Tip>
-        Votre catalogue est vide. <Link href="/dashboard/products" className="font-medium text-foreground underline">Ouvrir le catalogue</Link>
-      </Tip>
-    )
-  const toggle = (product: any) => {
-    const next = ids.includes(product.retailer_id) ? ids.filter((x) => x !== product.retailer_id) : [...ids, product.retailer_id].slice(0, 30)
-    play(next.length > ids.length ? 'on' : 'off')
-    set({ actionType: 'send_product_list', actionPayload: { ...p, productRetailerIds: next, productRetailerId: undefined, catalogId: product.meta_catalogs?.meta_catalog_id ?? p.catalogId } })
-  }
-  const shown = all.filter((x) => (x.name ?? '').toLowerCase().includes(query.trim().toLowerCase()))
   return (
     <>
       <Line label="Message">
         <Words label="Message" rows={2} placeholder="Voici notre sélection." value={p.text || d.text || ''} onChange={(text) => setP({ text })} />
       </Line>
       <Line label={ids.length ? `Articles (${ids.length})` : 'Articles'}>
-        {all.length > 8 && <SearchField value={query} onChange={setQuery} className="bg-input shadow-none" />}
-        <div className="grid grid-cols-3 gap-2 pt-1">
-          {shown.map((x) => {
-            const on = ids.includes(x.retailer_id)
-            return (
-              <button key={x.retailer_id} type="button" aria-pressed={on} onClick={() => toggle(x)} className="press group text-left">
-                <span className={cn('relative block aspect-square overflow-hidden rounded-2xl bg-muted ring-2 ring-transparent transition-shadow', on && 'ring-brand')}>
-                  {x.image_url ? <img src={x.image_url} alt="" loading="lazy" className="size-full object-cover" /> : <Icon name="product" tone="gray" size={26} className="absolute inset-0 m-auto" />}
-                  {on && <span className="absolute right-1.5 top-1.5 flex size-5 animate-pop items-center justify-center rounded-full bg-brand text-[11px] font-semibold text-white">{ids.indexOf(x.retailer_id) + 1}</span>}
-                </span>
-                <span className="mt-1 block truncate text-[12.5px] font-medium">{x.name}</span>
-                {x.price != null && <span className="block text-[12px] text-muted-foreground">{formatMoney(Number(x.price), x.currency)}</span>}
-              </button>
-            )
-          })}
-        </div>
+        <ProductGrid
+          organizationId={organizationId}
+          ids={ids}
+          max={30}
+          onChange={(next, products) => set({ actionType: 'send_product_list', actionPayload: { ...p, productRetailerIds: next, productRetailerId: undefined, catalogId: products[0]?.catalogId ?? p.catalogId } })}
+        />
       </Line>
+      {ids.length > 1 && (
+        <Line label="Présentation" hint={ids.length > 10 ? 'Au-delà de dix articles, WhatsApp les présente en liste.' : undefined}>
+          <Segmented
+            label="Présentation"
+            className="w-full"
+            options={[{ value: 'carousel', label: 'À défiler' }, { value: 'list', label: 'En liste' }]}
+            value={p.layout === 'carousel' && ids.length <= 10 ? 'carousel' : 'list'}
+            onChange={(layout) => setP({ layout: ids.length > 10 ? 'list' : layout })}
+          />
+        </Line>
+      )}
     </>
   )
 }

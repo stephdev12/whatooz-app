@@ -484,7 +484,7 @@ export const TOOLS: McpTool[] = [
         titre: z.string().max(30),
         bouton: z.string().max(35).optional(),
         champs: z.array(z.object({
-          type: z.enum(['titre', 'texte', 'champ', 'paragraphe', 'choix_unique', 'choix_multiple', 'liste', 'date', 'accord']),
+          type: z.enum(['titre', 'texte', 'champ', 'paragraphe', 'choix_unique', 'choix_multiple', 'liste', 'date', 'photo', 'document', 'accord']),
           libelle: z.string().max(300),
           nom: z.string().optional().describe('Nom de variable, ex. "ville"'),
           obligatoire: z.boolean().default(true),

@@ -2,7 +2,7 @@
  * What a person must provide to send an approved template (its variables and media),
  * and how it becomes the message Meta expects. Shared by the app, campaigns and AI connections.
  */
-export type FieldKind = 'text' | 'image' | 'video' | 'document' | 'location' | 'link' | 'code'
+export type FieldKind = 'text' | 'image' | 'video' | 'document' | 'location' | 'link' | 'code' | 'products'
 export interface TemplateField {
   key: string
   kind: FieldKind
@@ -32,6 +32,9 @@ const lookup = (filling: Filling, ...keys: string[]) => keys.map((k) => filling[
 
 const MEDIA_LABEL: Record<string, string> = { image: 'Image', video: 'Vidéo', document: 'Document' }
 
+/** A carousel of catalog products */
+const isProducts = (c: Component) => upper(c.type) === 'CAROUSEL' && (c.cards ?? []).some((card: Component) => card.components?.some((p: Component) => upper(p.type) === 'HEADER' && upper(p.format) === 'PRODUCT'))
+
 export function templateFields(components: Component[] | null | undefined): TemplateField[] {
   const fields: TemplateField[] = []
   const texts = (c: Component, prefix: string, examples: string[] = [], where = '') =>
@@ -59,6 +62,9 @@ export function templateFields(components: Component[] | null | undefined): Temp
         if (isDynamicUrl(b)) fields.push({ key: `button_${i}_url`, kind: 'link', label: `Fin du lien « ${b.text} »`, example: b.example?.flat?.()[0] })
         if (['COPY_CODE', 'COUPON_CODE'].includes(upper(b.type))) fields.push({ key: `button_${i}_code`, kind: 'code', label: 'Code promo', example: [b.example].flat()[0] })
       })
+    } else if (isProducts(c)) {
+      // Chosen with the template, never one person at a time
+      if (!(c.products?.length >= 2)) fields.push({ key: 'card_products', kind: 'products', label: 'Produits à défiler' })
     } else if (type === 'CAROUSEL') {
       ;(c.cards ?? []).forEach((card: Component, n: number) => {
         const where = `carte ${n + 1}`
@@ -165,6 +171,13 @@ export function buildTemplateComponents(components: Component[] | null | undefin
       if (parameters.length) out.push({ type: 'body', parameters })
     } else if (type === 'BUTTONS') {
       out.push(...(c.buttons ?? []).map((b: Component, i: number) => button(b, i, `button_${i}`, `btn_${i}`)).filter(Boolean))
+    } else if (isProducts(c)) {
+      const products = (c.products ?? []).slice(0, 10)
+      if (products.length < 2) throw new Error('Choisissez les produits de ce modèle avant de l’envoyer')
+      out.push({
+        type: 'carousel',
+        cards: products.map((p: Component, n: number) => ({ card_index: n, components: [{ type: 'header', parameters: [{ type: 'product', product: { product_retailer_id: p.retailerId, catalog_id: p.catalogId } }] }] })),
+      })
     } else if (type === 'CAROUSEL') {
       const cards = (c.cards ?? []).map((card: Component, n: number) => {
         const parts: Component[] = []
